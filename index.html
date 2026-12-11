@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://ndgiflhzwemcpfopucwh.supabase.co; connect-src 'self' https://ndgiflhzwemcpfopucwh.supabase.co; frame-src 'self' blob: https://ndgiflhzwemcpfopucwh.supabase.co; object-src 'none'; base-uri 'self'; form-action 'none';">
+  <meta name="theme-color" content="#1d4ed8">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="School Hub">
+  <title>School Hub Mobile</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app-root">
+    <div class="auth-wrap">
+      <div class="auth-panel stack-md">
+        <div class="brand-row">
+          <img src="icon.svg" alt="School Hub icon" width="32" height="32">
+          <div class="stack-xs">
+            <h1 class="app-title">School Hub</h1>
+            <p class="small-text muted">Loading mobile workspace...</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="toast-box" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="app.js" defer></script>
+</body>
+</html>
