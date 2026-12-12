@@ -1921,5 +1921,28 @@
     root.appendChild(shell);
   }
 
-  document.addEventListener("DOMContentLoaded", render);
+  function installTouchLocks() {
+    if (typeof document === "undefined" || window.__schoolhubTouchLocked) return;
+    window.__schoolhubTouchLocked = true;
+    const blockGesture = (e) => { e.preventDefault(); };
+    document.addEventListener("gesturestart", blockGesture, { passive: false });
+    document.addEventListener("gesturechange", blockGesture, { passive: false });
+    document.addEventListener("gestureend", blockGesture, { passive: false });
+    document.addEventListener("touchstart", (e) => {
+      if (e.touches && e.touches.length > 1) e.preventDefault();
+    }, { passive: false });
+    document.addEventListener("touchmove", (e) => {
+      if (e.touches && e.touches.length > 1) e.preventDefault();
+    }, { passive: false });
+    document.addEventListener("dblclick", (e) => {
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      e.preventDefault();
+    }, { passive: false });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    installTouchLocks();
+    render();
+  });
 })();

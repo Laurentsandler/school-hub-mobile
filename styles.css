@@ -23,8 +23,10 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-* {
+*, *::before, *::after {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 ::selection {
@@ -42,6 +44,42 @@ html, body {
   font-size: 16px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+  overflow-x: clip;
+  -webkit-touch-callout: none;
+}
+
+button,
+.btn,
+.nav-btn,
+.seg-btn,
+.chip,
+.topbar,
+.bottom-nav,
+.gcal-day-hdr,
+.gcal-time-axis,
+.gcal-event,
+.gcal-chip,
+.agent-starter-btn,
+.item-box.interactive,
+label,
+summary {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea,
+.prose,
+.prose *,
+.math-block,
+pre,
+code,
+.agent-user-bubble,
+.agent-assistant-card .prose {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .hidden {
@@ -67,11 +105,11 @@ html, body {
 .row-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 
 .auth-wrap {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px 16px;
+  padding: calc(20px + env(safe-area-inset-top, 0px)) 16px calc(20px + env(safe-area-inset-bottom, 0px));
 }
 
 .auth-panel {
@@ -98,7 +136,7 @@ html, body {
 }
 
 .shell {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   padding-bottom: calc(74px + env(safe-area-inset-bottom, 0px));
@@ -108,10 +146,11 @@ html, body {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(8px);
+  background: rgba(255, 255, 255, 0.96);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
-  padding: 10px 16px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) 10px calc(16px + env(safe-area-inset-left, 0px));
 }
 
 .topbar-inner {
@@ -191,11 +230,15 @@ html, body {
   right: 0;
   bottom: 0;
   z-index: 30;
-  background: var(--bg-surface);
+  background: rgba(255, 255, 255, 0.96);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: repeat(6, minmax(56px, 1fr));
-  overflow-x: auto;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  overflow-x: hidden;
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
@@ -219,11 +262,19 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 8px 3px;
+  min-width: 0;
+  padding: 8px 2px;
   font: inherit;
-  font-size: 0.72rem;
+  font-size: 0.69rem;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
+  transition: opacity 90ms ease, transform 90ms ease;
+}
+
+.nav-btn:active {
+  opacity: 0.7;
+  transform: scale(0.95);
 }
 
 .nav-btn.active {
@@ -242,16 +293,25 @@ input[type="text"],
 input[type="email"],
 input[type="password"],
 input[type="search"],
+input[type="number"],
+input[type="date"],
+input[type="time"],
+input[type="url"],
+input[type="tel"],
 select,
 textarea {
   width: 100%;
+  max-width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font: inherit;
-  font-size: 0.96rem;
+  font-size: 16px;
+  line-height: 1.4;
   color: var(--ink);
   background: var(--bg-surface);
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 input:focus-visible,
@@ -277,6 +337,17 @@ a:focus-visible {
   cursor: pointer;
   text-decoration: none;
   min-height: 38px;
+  transition: transform 90ms ease, opacity 90ms ease;
+}
+
+.btn:active:not(:disabled),
+.seg-btn:active,
+.chip:active,
+.gcal-event:active,
+.gcal-chip:active,
+.agent-starter-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  opacity: 0.85;
 }
 
 .btn.small {
@@ -542,6 +613,8 @@ a:focus-visible {
 .gcal-scroll {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
 }
 
 .gcal-board {
@@ -769,9 +842,12 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  max-height: 56vh;
+  max-height: 54dvh;
   min-height: 240px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  overscroll-behavior-y: contain;
   padding: 4px 2px;
 }
 
