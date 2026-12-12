@@ -430,10 +430,11 @@ a:focus-visible {
   min-height: 34px;
 }
 
-.btn.primary { background: var(--accent); color: #ffffff; }
-.btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+.btn.primary { background: #2563eb; color: #ffffff; }
+.btn.primary:hover:not(:disabled) { background: #1d4ed8; }
 .btn.secondary { background: var(--bg-subtle); border-color: var(--border); color: var(--ink); }
-.btn.ok { background: var(--ok); color: #ffffff; }
+.btn.ok { background: #15803d; color: #ffffff; }
+.btn.danger { background: #dc2626; color: #ffffff; }
 .btn.ghost { background: transparent; color: var(--ink-muted); }
 .btn.ghost:hover:not(:disabled) { background: var(--bg-subtle); color: var(--ink); }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -831,8 +832,8 @@ a:focus-visible {
   box-shadow: var(--shadow-lift);
 }
 
-.toast.ok { background: var(--ok-ink); color: #ffffff; }
-.toast.error { background: var(--danger-ink); color: #ffffff; }
+.toast.ok { background: #14532d; color: #ffffff; }
+.toast.error { background: #7f1d1d; color: #ffffff; }
 
 /* Google Calendar Time-Grid */
 
