@@ -5,13 +5,14 @@
   const SUPABASE_KEY = "sb_publishable_GwT-EZ_braUZsfGRolCS9g_aIazxzwz";
   const STORAGE_BUCKET = "schoolhub-scans";
 
-  // Strictly in-memory session & data store (zero localStorage/sessionStorage)
+    // Strictly in-memory session & data store (zero localStorage/sessionStorage)
   const mem = {
     accessToken: "",
     refreshToken: "",
     userId: "",
     email: "",
     expiresAt: 0,
+    themeMode: "auto",
     activeTab: "today",
     loading: false,
     meta: null,
@@ -20,12 +21,26 @@
     homework: [],
     scans: [],
     quizzes: [],
+    srsDecks: [],
+    srsCards: [],
+    srsReviews: [],
     hwFilter: "upcoming",
     classFilter: "",
     scanQuery: "",
     selectedHwId: null,
     selectedScanId: null,
     selectedQuizId: null,
+    quizPlayMode: "focus",
+    quizStepIdx: 0,
+    quizStartedMs: 0,
+    reviewSubView: "overview",
+    reviewSubjectFilter: "",
+    sprintMinutes: 10,
+    selectedDeckKey: "",
+    reviewCardFilter: "",
+    sprintSession: null,
+    showNewDeckForm: false,
+    showNewCardForm: false,
     agentSessions: [],
     agentMessages: [],
     selectedSessionKey: "",
@@ -76,6 +91,14 @@
       alert: ["M12 2L2 20h20L12 2z", "M12 9v4", "M12 17h.01"],
       chevLeft: ["M15 18l-6-6 6-6"],
       chevRight: ["M9 18l6-6-6-6"],
+      layers: ["M12 2L2 7l10 5 10-5-10-5z", "M2 12l10 5 10-5", "M2 17l10 5 10-5"],
+      flip: ["M17 1l4 4-4 4", "M3 11V9a4 4 0 0 1 4-4h14", "M7 23l-4-4 4-4", "M21 13v2a4 4 0 0 1-4 4H3"],
+      clock: ["M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z", "M12 6v6l4 2"],
+      plus: ["M12 5v14", "M5 12h14"],
+      trash: ["M3 6h18", "M8 6V4h8v2", "M19 6l-1 14H6L5 6"],
+      play: ["M6 4l14 8-14 8V4z"],
+      sun: ["M12 7a5 5 0 1 0 0 10 5 5 0 1 0 0-10z", "M12 1v2", "M12 21v2", "M4.22 4.22l1.42 1.42", "M18.36 18.36l1.42 1.42", "M1 12h2", "M21 12h2", "M4.22 19.78l1.42-1.42", "M18.36 5.64l1.42-1.42"],
+      moon: ["M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"],
     };
     for (const d of (paths[kind] || paths.today)) {
       const p = document.createElementNS(ns, "path");
@@ -468,6 +491,10 @@
     mem.homework = [];
     mem.scans = [];
     mem.quizzes = [];
+    mem.srsDecks = [];
+    mem.srsCards = [];
+    mem.srsReviews = [];
+    mem.sprintSession = null;
     mem.agentSessions = [];
     mem.agentMessages = [];
     mem.selectedSessionKey = "";
@@ -571,7 +598,7 @@
     mem.loading = true;
     render();
     try {
-      const [metaRows, clsRows, schRows, hwRows, scRows, qzRows, asRows, amRows] = await Promise.all([
+      const [metaRows, clsRows, schRows, hwRows, scRows, qzRows, asRows, amRows, sdRows, scdRows, srRows] = await Promise.all([
         sbFetch("/rest/v1/schoolhub_meta?select=*&limit=1"),
         sbFetch("/rest/v1/schoolhub_classes?select=*&order=name.asc"),
         sbFetch("/rest/v1/schoolhub_schedule?select=*&order=start_dt.asc"),
@@ -580,6 +607,9 @@
         sbFetch("/rest/v1/schoolhub_quizzes?select=*&order=updated_at.desc"),
         sbFetch("/rest/v1/schoolhub_agent_sessions?select=*&order=updated_at.desc").catch(() => []),
         sbFetch("/rest/v1/schoolhub_agent_messages?select=*&order=created_at.asc,message_key.asc").catch(() => []),
+        sbFetch("/rest/v1/schoolhub_srs_decks?select=*&order=updated_at.desc").catch(() => []),
+        sbFetch("/rest/v1/schoolhub_srs_cards?select=*&order=due_at.asc").catch(() => []),
+        sbFetch("/rest/v1/schoolhub_srs_reviews?select=*&order=reviewed_at.desc&limit=500").catch(() => []),
       ]);
       mem.meta = (Array.isArray(metaRows) && metaRows[0]) || null;
       mem.classes = Array.isArray(clsRows) ? clsRows : [];
@@ -589,10 +619,14 @@
       mem.quizzes = Array.isArray(qzRows) ? qzRows : [];
       mem.agentSessions = Array.isArray(asRows) ? asRows : [];
       mem.agentMessages = Array.isArray(amRows) ? amRows : [];
+      mem.srsDecks = Array.isArray(sdRows) ? sdRows : [];
+      mem.srsCards = Array.isArray(scdRows) ? scdRows : [];
+      mem.srsReviews = Array.isArray(srRows) ? srRows : [];
 
       if (!mem.selectedHwId && mem.homework.length) mem.selectedHwId = mem.homework[0].ed_devoir_id;
       if (!mem.selectedScanId && mem.scans.length) mem.selectedScanId = mem.scans[0].scan_id;
       if (!mem.selectedQuizId && mem.quizzes.length) mem.selectedQuizId = mem.quizzes[0].local_quiz_id;
+      if (!mem.selectedDeckKey && mem.srsDecks.length) mem.selectedDeckKey = mem.srsDecks[0].deck_key;
       if (!mem.selectedSessionKey && mem.agentSessions.length) mem.selectedSessionKey = mem.agentSessions[0].session_key;
       if (!mem.calAnchorDate) mem.calAnchorDate = todayIso();
       ensureAgentPoll();
@@ -620,6 +654,554 @@
     const mo = String(d.getMonth() + 1).padStart(2, "0");
     const da = String(d.getDate()).padStart(2, "0");
     return `${yr}-${mo}-${da}`;
+  }
+
+  function applyTheme() {
+    const root = document.documentElement;
+    if (mem.themeMode === "light" || mem.themeMode === "dark") {
+      root.dataset.theme = mem.themeMode;
+    } else {
+      delete root.dataset.theme;
+    }
+    const isDark = mem.themeMode === "dark" || (mem.themeMode === "auto" && typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", isDark ? "#0e1116" : "#f5f6f8");
+  }
+
+  function cycleTheme() {
+    mem.themeMode = mem.themeMode === "auto" ? "dark" : (mem.themeMode === "dark" ? "light" : "auto");
+    applyTheme();
+    render();
+  }
+
+  // --- Client-side SM-2+ Spaced Repetition & 10-Min Mixed Sprint Engine ---
+
+  function formatIntervalShort(intervalDays, dueDeltaS) {
+    if (dueDeltaS > 0 && intervalDays <= 0) {
+      const mins = Math.max(1, Math.round(dueDeltaS / 60));
+      return mins < 60 ? `${mins}m` : `${Math.max(1, Math.round(mins / 60))}h`;
+    }
+    if (intervalDays <= 0) return "10m";
+    if (intervalDays < 1) return `${Math.max(1, Math.round(intervalDays * 24))}h`;
+    const d = Math.round(intervalDays);
+    if (d < 30) return `${d}d`;
+    if (d < 365) return `${Math.max(1, Math.round(d / 30))}mo`;
+    return `${Math.max(1, Math.round((d / 365) * 10) / 10)}y`;
+  }
+
+  function computeSm2Transition(card, rating, nowTs) {
+    const r = Number(rating);
+    const ts = Number(nowTs || Math.floor(Date.now() / 1000));
+    const state = ["new", "learning", "review", "relearning"].includes(card.state) ? card.state : "new";
+    const reps = Math.max(0, Number(card.reps || 0));
+    const lapses = Math.max(0, Number(card.lapses || 0));
+    const ease = Math.max(1.3, Math.min(3.2, Number(card.ease_factor || 2.5)));
+    const ivl = Math.max(0, Number(card.interval_days || 0));
+
+    let nextLapses = lapses;
+    let nextState = state;
+    let nextEase = ease;
+    let nextIvl = 0;
+    let dueDelta = 600;
+    let nextReps = 0;
+
+    if (r === 1) {
+      nextLapses = lapses + (state === "review" ? 1 : 0);
+      nextState = state === "review" ? "relearning" : "learning";
+      nextEase = Math.max(1.3, Math.round((ease - 0.2) * 1000) / 1000);
+      nextIvl = 0;
+      dueDelta = 600;
+      nextReps = 0;
+    } else if (r === 2) {
+      nextEase = Math.max(1.3, Math.round((ease - 0.15) * 1000) / 1000);
+      if (reps === 0) {
+        nextIvl = 0.5;
+        nextState = "learning";
+      } else {
+        nextIvl = Math.max(1, Math.round(ivl * 1.2 * 100) / 100);
+        nextState = "review";
+      }
+      dueDelta = Math.round(nextIvl * 86400);
+      nextReps = reps + 1;
+    } else if (r === 3) {
+      if (reps === 0) nextIvl = 1;
+      else if (reps === 1) nextIvl = 3;
+      else nextIvl = Math.round(Math.max(ivl + 1, ivl * ease) * 100) / 100;
+      nextState = "review";
+      dueDelta = Math.round(nextIvl * 86400);
+      nextReps = reps + 1;
+    } else {
+      nextEase = Math.min(3.2, Math.round((ease + 0.15) * 1000) / 1000);
+      nextIvl = reps === 0 ? 4 : Math.round(Math.max(ivl + 2, ivl * ease * 1.3) * 100) / 100;
+      nextState = "review";
+      dueDelta = Math.round(nextIvl * 86400);
+      nextReps = reps + 1;
+    }
+    return {
+      state: nextState,
+      reps: nextReps,
+      lapses: nextLapses,
+      ease_factor: nextEase,
+      interval_days: nextIvl,
+      due_at: ts + dueDelta,
+      due_delta_s: dueDelta,
+      label: formatIntervalShort(nextIvl, dueDelta),
+    };
+  }
+
+  function computeSrsStatsSnapshot(subjFilter) {
+    const nowTs = Math.floor(Date.now() / 1000);
+    const tStr = todayIso();
+    const sf = subjFilter ? normSubjectKey(subjFilter) : "";
+    const todayStart = Math.floor(new Date(tStr + "T00:00:00").getTime() / 1000);
+
+    const cards = mem.srsCards.filter((c) => !c.suspended && (!sf || normSubjectKey(c.subject) === sf));
+    const decks = mem.srsDecks.filter((d) => !sf || normSubjectKey(d.subject) === sf);
+    const tests = mem.homework.filter((h) => h.is_test && h.due_date >= tStr);
+    const testSubjMap = {};
+    for (const t of tests) {
+      const k = normSubjectKey(t.subject);
+      if (k && !testSubjMap[k]) testSubjMap[k] = t.due_date;
+    }
+
+    let dueNow = 0;
+    let newReady = 0;
+    let mastered = 0;
+    const byDeck = {};
+    for (const c of cards) {
+      if (!byDeck[c.deck_key]) byDeck[c.deck_key] = [];
+      byDeck[c.deck_key].push(c);
+      if (c.state === "new") newReady += 1;
+      else if (Number(c.due_at || 0) <= nowTs) dueNow += 1;
+      if (Number(c.interval_days || 0) >= 7) mastered += 1;
+    }
+
+    let weakQuizCount = 0;
+    for (const qz of mem.quizzes) {
+      if (sf && normSubjectKey(qz.subject) !== sf) continue;
+      const qs = Array.isArray(qz.questions_json) ? qz.questions_json : [];
+      const ans = qz.answers_json || {};
+      for (const q of qs) {
+        const a = ans[String(q.id)];
+        if (!a || (q.type === "mcq" && Number(a.selected_index) !== Number(q.correct_index)) || (q.type === "open" && a.self_correct === false)) {
+          weakQuizCount += 1;
+        }
+      }
+    }
+
+    const daySet = new Set();
+    let reviewedToday = 0;
+    for (const rev of mem.srsReviews) {
+      const ep = Number(rev.reviewed_at || 0);
+      if (ep >= todayStart) reviewedToday += 1;
+      if (ep > 0) {
+        const d = new Date(ep * 1000);
+        daySet.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
+      }
+    }
+    let streakDays = 0;
+    const cursor = new Date();
+    if (!daySet.has(tStr)) cursor.setDate(cursor.getDate() - 1);
+    for (let i = 0; i < 365; i++) {
+      const k = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}-${String(cursor.getDate()).padStart(2, "0")}`;
+      if (!daySet.has(k)) break;
+      streakDays += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+
+    const forecast = [];
+    for (let offset = 0; offset < 7; offset++) {
+      const d = new Date(tStr + "T00:00:00");
+      d.setDate(d.getDate() + offset);
+      const ds = Math.floor(d.getTime() / 1000);
+      const de = ds + 86400;
+      const cnt = cards.filter((c) => c.state !== "new" && (offset === 0 ? Number(c.due_at || 0) < de : (Number(c.due_at || 0) >= ds && Number(c.due_at || 0) < de))).length;
+      forecast.push({
+        day_label: offset === 0 ? "Today" : d.toLocaleDateString(undefined, { weekday: "short" }),
+        due_count: cnt,
+        is_today: offset === 0,
+      });
+    }
+
+    const enrichedDecks = decks.map((d) => {
+      const dc = byDeck[d.deck_key] || [];
+      const dDue = dc.filter((c) => c.state !== "new" && Number(c.due_at || 0) <= nowTs).length;
+      const dNew = dc.filter((c) => c.state === "new").length;
+      const dMast = dc.filter((c) => Number(c.interval_days || 0) >= 7).length;
+      const exDate = d.exam_date || testSubjMap[normSubjectKey(d.subject)] || "";
+      return Object.assign({}, d, {
+        exam_date: exDate,
+        total_cards: dc.length,
+        due_count: dDue,
+        new_count: dNew,
+        mastered_count: dMast,
+        mastery_pct: dc.length ? Math.round((dMast * 100) / dc.length) : 0,
+      });
+    }).sort((a, b) => {
+      const ae = a.exam_date ? 0 : 1;
+      const be = b.exam_date ? 0 : 1;
+      if (ae !== be) return ae - be;
+      if ((a.exam_date || "9999") !== (b.exam_date || "9999")) return (a.exam_date || "9999").localeCompare(b.exam_date || "9999");
+      return (b.due_count + b.new_count) - (a.due_count + a.new_count);
+    });
+
+    return {
+      dueNow,
+      newReady,
+      weakQuizCount,
+      totalCards: cards.length,
+      mastered,
+      reviewedToday,
+      streakDays,
+      forecast,
+      decks: enrichedDecks,
+      upcomingTests: tests,
+      nextUrgentTest: tests[0] || null,
+    };
+  }
+
+  function buildMixedSprintItems(minutes, subjFilter) {
+    const safeMins = Math.max(3, Math.min(30, Number(minutes || 10)));
+    const budget = Math.max(5, Math.min(28, Math.round(safeMins * 1.4)));
+    const nowTs = Math.floor(Date.now() / 1000);
+    const tStr = todayIso();
+    const sf = subjFilter ? normSubjectKey(subjFilter) : "";
+
+    const deckMap = {};
+    for (const d of mem.srsDecks) deckMap[d.deck_key] = d;
+    const urgency = {};
+    for (const t of mem.homework.filter((h) => h.is_test && h.due_date >= tStr)) {
+      const k = normSubjectKey(t.subject);
+      const diffD = Math.max(0, Math.round((new Date(t.due_date + "T12:00:00") - new Date(tStr + "T12:00:00")) / 86400000));
+      const boost = Math.max(0, 200 - diffD * 18);
+      if (k) urgency[k] = Math.max(urgency[k] || 0, boost);
+    }
+
+    const dueArr = [];
+    const newArr = [];
+    for (const c of mem.srsCards) {
+      if (c.suspended) continue;
+      if (sf && normSubjectKey(c.subject) !== sf) continue;
+      const nk = normSubjectKey(c.subject);
+      let tb = urgency[nk] || 0;
+      if (deckMap[c.deck_key] && deckMap[c.deck_key].exam_date) tb = Math.max(tb, 120);
+      if (c.state === "new") {
+        newArr.push({ score: tb, card: c });
+      } else if (Number(c.due_at || 0) <= nowTs) {
+        const overdueH = Math.max(0, (nowTs - Number(c.due_at || 0)) / 3600);
+        const rBoost = (c.state === "learning" || c.state === "relearning") ? 90 : 0;
+        dueArr.push({ score: tb + rBoost + Math.min(150, Math.sqrt(overdueH) * 10), card: c });
+      }
+    }
+    dueArr.sort((a, b) => b.score - a.score);
+    newArr.sort((a, b) => b.score - a.score);
+
+    const quizDrills = [];
+    for (const qz of mem.quizzes) {
+      if (sf && normSubjectKey(qz.subject) !== sf) continue;
+      const qs = Array.isArray(qz.questions_json) ? qz.questions_json : [];
+      const ans = qz.answers_json || {};
+      const tb = urgency[normSubjectKey(qz.subject)] || 0;
+      for (const q of qs) {
+        const a = ans[String(q.id)];
+        const missed = !!a && ((q.type === "mcq" && Number(a.selected_index) !== Number(q.correct_index)) || (q.type === "open" && a.self_correct === false));
+        const unseen = !a;
+        if (missed || unseen) {
+          quizDrills.push({
+            score: tb + (missed ? 110 : 20),
+            item: { kind: "quiz_q", quiz: qz, question: q, missedBefore: missed },
+          });
+        }
+      }
+    }
+    quizDrills.sort((a, b) => b.score - a.score);
+
+    const maxQuiz = Math.min(quizDrills.length, Math.max(2, Math.floor(budget / 3)));
+    const pickedQuiz = quizDrills.slice(0, maxQuiz).map((x) => x.item);
+    const cardSlots = Math.max(1, budget - pickedQuiz.length);
+    const toCardItem = (c) => ({
+      kind: "card",
+      card: c,
+      deckTitle: (deckMap[c.deck_key] && deckMap[c.deck_key].title) || c.subject,
+      examUrgent: (urgency[normSubjectKey(c.subject)] || 0) > 0,
+    });
+    const dueTake = dueArr.slice(0, cardSlots).map((x) => toCardItem(x.card));
+    const remSlots = Math.max(0, budget - pickedQuiz.length - dueTake.length);
+    const newTake = newArr.slice(0, Math.min(remSlots, Math.max(4, Math.floor(budget / 2)))).map((x) => toCardItem(x.card));
+
+    const stream = dueTake.concat(newTake);
+    const mixed = [];
+    let qi = 0;
+    for (let i = 0; i < stream.length; i++) {
+      mixed.push(stream[i]);
+      if (qi < pickedQuiz.length && (i + 1) % 3 === 0) {
+        mixed.push(pickedQuiz[qi++]);
+      }
+    }
+    while (qi < pickedQuiz.length) mixed.push(pickedQuiz[qi++]);
+    return { minutes: safeMins, items: mixed };
+  }
+
+  function startMixedSprint(minutes, subjFilter) {
+    const plan = buildMixedSprintItems(minutes, subjFilter);
+    if (!plan.items.length) {
+      showToast("No due cards or practice drills yet — add cards or ask AI Agent to build a deck.", "error");
+      return;
+    }
+    mem.sprintSession = {
+      title: `${plan.minutes}-Min Mixed Sprint`,
+      mode: "mixed",
+      targetMins: plan.minutes,
+      startedAtMs: Date.now(),
+      itemStartedMs: Date.now(),
+      queue: plan.items,
+      idx: 0,
+      flipped: false,
+      hintOpen: false,
+      doneRatings: { 1: 0, 2: 0, 3: 0, 4: 0 },
+      quizDone: { correct: 0, total: 0 },
+    };
+    mem.reviewSubView = "session";
+    mem.activeTab = "review";
+    render();
+  }
+
+  function startDeckStudySession(deckKey) {
+    const deck = mem.srsDecks.find((d) => d.deck_key === deckKey);
+    if (!deck) return;
+    const nowTs = Math.floor(Date.now() / 1000);
+    const cards = mem.srsCards
+      .filter((c) => c.deck_key === deckKey && !c.suspended)
+      .sort((a, b) => {
+        const aDue = (a.state !== "new" && Number(a.due_at || 0) <= nowTs) ? 0 : (a.state === "new" ? 1 : 2);
+        const bDue = (b.state !== "new" && Number(b.due_at || 0) <= nowTs) ? 0 : (b.state === "new" ? 1 : 2);
+        if (aDue !== bDue) return aDue - bDue;
+        return Number(a.due_at || 0) - Number(b.due_at || 0);
+      });
+    const active = cards.filter((c) => c.state === "new" || Number(c.due_at || 0) <= nowTs);
+    const pool = active.length ? active : cards;
+    if (!pool.length) {
+      showToast("This deck has no cards yet.", "error");
+      return;
+    }
+    mem.sprintSession = {
+      title: deck.title,
+      mode: "deck",
+      targetMins: Math.max(5, Math.ceil(pool.length * 0.7)),
+      startedAtMs: Date.now(),
+      itemStartedMs: Date.now(),
+      queue: pool.map((c) => ({ kind: "card", card: c, deckTitle: deck.title, examUrgent: !!deck.exam_date })),
+      idx: 0,
+      flipped: false,
+      hintOpen: false,
+      doneRatings: { 1: 0, 2: 0, 3: 0, 4: 0 },
+      quizDone: { correct: 0, total: 0 },
+    };
+    mem.reviewSubView = "session";
+    mem.activeTab = "review";
+    render();
+  }
+
+  async function rateFlashcard(card, rating) {
+    const nowTs = Math.floor(Date.now() / 1000);
+    const prevIvl = Number(card.interval_days || 0);
+    const tr = computeSm2Transition(card, rating, nowTs);
+    const revKey = genMobileKey("mobrev");
+    const durMs = mem.sprintSession ? Math.max(0, Math.min(600000, Date.now() - (mem.sprintSession.itemStartedMs || Date.now()))) : 0;
+
+    await Promise.all([
+      sbFetch(`/rest/v1/schoolhub_srs_cards?user_id=eq.${encodeURIComponent(mem.userId)}&card_key=eq.${encodeURIComponent(card.card_key)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+        body: JSON.stringify({
+          state: tr.state,
+          reps: tr.reps,
+          lapses: tr.lapses,
+          ease_factor: tr.ease_factor,
+          interval_days: tr.interval_days,
+          due_at: tr.due_at,
+          last_reviewed_at: nowTs,
+          last_rating: Number(rating),
+          updated_at: nowTs,
+        }),
+      }),
+      sbFetch("/rest/v1/schoolhub_srs_reviews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+        body: JSON.stringify({
+          user_id: mem.userId,
+          review_key: revKey,
+          card_key: card.card_key,
+          deck_key: card.deck_key,
+          subject: card.subject,
+          rating: Number(rating),
+          duration_ms: durMs,
+          prev_interval_days: prevIvl,
+          new_interval_days: tr.interval_days,
+          reviewed_at: nowTs,
+        }),
+      }),
+    ]);
+
+    Object.assign(card, {
+      state: tr.state,
+      reps: tr.reps,
+      lapses: tr.lapses,
+      ease_factor: tr.ease_factor,
+      interval_days: tr.interval_days,
+      due_at: tr.due_at,
+      last_reviewed_at: nowTs,
+      last_rating: Number(rating),
+      updated_at: nowTs,
+    });
+    mem.srsReviews = [{
+      user_id: mem.userId,
+      review_key: revKey,
+      card_key: card.card_key,
+      deck_key: card.deck_key,
+      subject: card.subject,
+      rating: Number(rating),
+      reviewed_at: nowTs,
+    }, ...mem.srsReviews];
+
+    const ss = mem.sprintSession;
+    if (ss) {
+      ss.doneRatings[rating] = (ss.doneRatings[rating] || 0) + 1;
+      if (Number(rating) === 1 && ss.queue.length - ss.idx > 1) {
+        const reinsertAt = Math.min(ss.queue.length, ss.idx + 4);
+        ss.queue.splice(reinsertAt, 0, { kind: "card", card, deckTitle: ss.queue[ss.idx].deckTitle, examUrgent: ss.queue[ss.idx].examUrgent });
+      }
+      ss.idx += 1;
+      ss.flipped = false;
+      ss.hintOpen = false;
+      ss.itemStartedMs = Date.now();
+    }
+  }
+
+  async function createMobileDeck(subject, title, description, examDate) {
+    const cleanSubj = String(subject || "").trim().slice(0, 80);
+    const cleanTitle = String(title || "").trim().slice(0, 120);
+    if (!cleanSubj || !cleanTitle) throw new Error("Choose a class and deck title.");
+    const nowEp = Math.floor(Date.now() / 1000);
+    const dKey = genMobileKey("mobdeck").replace(/:/g, "_");
+    const row = {
+      user_id: mem.userId,
+      deck_key: dKey,
+      subject: cleanSubj,
+      title: cleanTitle,
+      description: String(description || "").trim().slice(0, 400),
+      source_summary: "Created on Phone",
+      exam_date: String(examDate || "").trim().slice(0, 16),
+      created_at: nowEp,
+      updated_at: nowEp,
+    };
+    await sbFetch("/rest/v1/schoolhub_srs_decks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify(row),
+    });
+    mem.srsDecks = [row, ...mem.srsDecks];
+    mem.selectedDeckKey = dKey;
+    return row;
+  }
+
+  async function createMobileCard(deckKey, frontMd, backMd, hintMd, cardType) {
+    const deck = mem.srsDecks.find((d) => d.deck_key === deckKey);
+    if (!deck) throw new Error("Deck not found.");
+    const cleanF = String(frontMd || "").trim().slice(0, 2500);
+    const cleanB = String(backMd || "").trim().slice(0, 4000);
+    if (!cleanF || !cleanB) throw new Error("Front prompt and back answer are required.");
+    const nowEp = Math.floor(Date.now() / 1000);
+    const cKey = genMobileKey("mobcard").replace(/:/g, "_");
+    const row = {
+      user_id: mem.userId,
+      card_key: cKey,
+      deck_key: deckKey,
+      subject: deck.subject,
+      card_type: cardType || "basic",
+      front_md: cleanF,
+      back_md: cleanB,
+      hint_md: String(hintMd || "").trim().slice(0, 1000),
+      tags_json: [],
+      state: "new",
+      reps: 0,
+      lapses: 0,
+      ease_factor: 2.5,
+      interval_days: 0,
+      due_at: nowEp,
+      last_reviewed_at: 0,
+      last_rating: 0,
+      suspended: false,
+      created_at: nowEp,
+      updated_at: nowEp,
+    };
+    await sbFetch("/rest/v1/schoolhub_srs_cards", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify(row),
+    });
+    await sbFetch(`/rest/v1/schoolhub_srs_decks?user_id=eq.${encodeURIComponent(mem.userId)}&deck_key=eq.${encodeURIComponent(deckKey)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({ updated_at: nowEp }),
+    }).catch(() => {});
+    mem.srsCards = [...mem.srsCards, row];
+    deck.updated_at = nowEp;
+    return row;
+  }
+
+  async function convertMissedQuizToDeck(quiz) {
+    const qs = Array.isArray(quiz.questions_json) ? quiz.questions_json : [];
+    const ans = quiz.answers_json || {};
+    if (!qs.length) throw new Error("This quiz has no questions.");
+    const missed = qs.filter((q) => {
+      const a = ans[String(q.id)];
+      if (!a) return false;
+      if (q.type === "mcq") return Number(a.selected_index) !== Number(q.correct_index);
+      if (q.type === "open") return a.self_correct === false;
+      return false;
+    });
+    const targetQs = missed.length ? missed : qs;
+    let deck = mem.srsDecks.find((d) => d.deck_key === `deck_quiz_${quiz.local_quiz_id}` || d.deck_key === `mobdeck_quiz_${quiz.local_quiz_id}`);
+    if (!deck) {
+      const dKey = `mobdeck_quiz_${quiz.local_quiz_id}`;
+      const nowEp = Math.floor(Date.now() / 1000);
+      deck = {
+        user_id: mem.userId,
+        deck_key: dKey,
+        subject: quiz.subject,
+        title: `Review: ${String(quiz.title || "").slice(0, 90)}`,
+        description: "Flashcards from practice test missed/review questions.",
+        source_summary: `Practice Quiz #${quiz.local_quiz_id}`,
+        exam_date: "",
+        created_at: nowEp,
+        updated_at: nowEp,
+      };
+      await sbFetch("/rest/v1/schoolhub_srs_decks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+        body: JSON.stringify(deck),
+      });
+      mem.srsDecks = [deck, ...mem.srsDecks];
+    }
+    const existingFronts = new Set(mem.srsCards.filter((c) => c.deck_key === deck.deck_key).map((c) => String(c.front_md || "").trim()));
+    let added = 0;
+    for (const q of targetQs) {
+      const front = String(q.question || "").trim();
+      if (!front || existingFronts.has(front)) continue;
+      let exp = String(q.expected_answer || "").trim();
+      if (!exp && q.type === "mcq" && Array.isArray(q.choices) && q.choices[Number(q.correct_index)] !== undefined) {
+        exp = String(q.choices[Number(q.correct_index)]);
+      }
+      const expl = String(q.explanation || "").trim();
+      const back = `**${exp}**` + (expl ? `\n\n${expl}` : "");
+      await createMobileCard(deck.deck_key, front, back, q.hint || "", q.type === "mcq" ? "mcq_drill" : "basic");
+      existingFronts.add(front);
+      added += 1;
+    }
+    mem.selectedDeckKey = deck.deck_key;
+    showToast(added ? `Added ${added} flashcards (${missed.length ? "missed items" : "all items"})!` : "Cards already saved in Review deck.", "ok");
+    return deck;
   }
 
   // --- Views ---
@@ -681,6 +1263,34 @@
     const tl = (mem.meta && mem.meta.timeline_json) || {};
     const wl = (mem.meta && mem.meta.workload_json) || {};
     const tStr = todayIso();
+    const srsSnap = computeSrsStatsSnapshot("");
+
+    const sprintHero = el("section", "sprint-hero");
+    const shTop = el("div", "row-between");
+    const shCopy = el("div", "stack-xs");
+    shCopy.appendChild(el("h2", "panel-title", "Got 10 minutes? Quick Spaced Review"));
+    const readyCount = srsSnap.dueNow + Math.min(6, srsSnap.newReady) + Math.min(4, srsSnap.weakQuizCount);
+    let subMsg = `${srsSnap.dueNow} due cards · ${srsSnap.weakQuizCount} quiz drills · ${srsSnap.streakDays}d streak`;
+    if (srsSnap.nextUrgentTest) {
+      subMsg += ` · Focus: ${srsSnap.nextUrgentTest.subject} (${srsSnap.nextUrgentTest.due_date})`;
+    }
+    shCopy.appendChild(el("span", "small-text muted tabular", subMsg));
+    shTop.appendChild(shCopy);
+    const shBtns = el("div", "row-wrap");
+    const goBtn = el("button", "btn primary", readyCount ? `Start 10-Min Review (${Math.min(14, readyCount)})` : "Open Study Studio");
+    goBtn.type = "button";
+    goBtn.prepend(svgIcon("play", 15));
+    goBtn.addEventListener("click", () => {
+      if (readyCount) startMixedSprint(10, "");
+      else { mem.activeTab = "review"; mem.reviewSubView = "overview"; render(); }
+    });
+    const decksBtn = el("button", "btn secondary small", "Decks");
+    decksBtn.type = "button";
+    decksBtn.addEventListener("click", () => { mem.activeTab = "review"; mem.reviewSubView = "overview"; render(); });
+    shBtns.append(goBtn, decksBtn);
+    shTop.appendChild(shBtns);
+    sprintHero.appendChild(shTop);
+    wrap.appendChild(sprintHero);
 
     const sumPanel = el("section", "panel stack-md");
     const head = el("div", "row-between");
@@ -839,6 +1449,7 @@
     if (names.some((n) => n.includes("homework") || n.includes("study_guide") || n.includes("textbook"))) {
       return { tab: "homework", label: "Open Homework" };
     }
+    if (names.some((n) => n.includes("flashcard") || n.includes("srs") || n.includes("sprint"))) return { tab: "review", label: "Open Review" };
     if (names.some((n) => n.includes("scan"))) return { tab: "scans", label: "Open Scans" };
     if (names.some((n) => n.includes("quiz"))) return { tab: "quizzes", label: "Open Quizzes" };
     if (names.some((n) => n.includes("schedule") || n.includes("ecoledirecte"))) return { tab: "calendar", label: "Open Calendar" };
@@ -1711,12 +2322,550 @@
     quiz.updated_at = nowEpoch;
   }
 
+  function renderQuizQuestionCard(q, quiz, ansMap, opts) {
+    const o = opts || {};
+    const qKey = `${quiz.local_quiz_id}:${q.id}`;
+    const curAns = ansMap[String(q.id)] || null;
+    const card = el("div", "item-box stack-sm");
+    const hdr = el("div", "row-between");
+    hdr.appendChild(el("strong", "small-text", o.labelPrefix || `Question ${q.id} (${q.type === "mcq" ? "Multiple Choice" : "Free Response"})`));
+    if (o.badgeText) hdr.appendChild(el("span", "badge warn", o.badgeText));
+    card.appendChild(hdr);
+
+    const qProse = el("div", "prose");
+    renderMarkdown(qProse, q.question || "");
+    card.appendChild(qProse);
+
+    if (q.hint) {
+      const hintRow = el("div", "row-wrap");
+      const hBtn = el("button", "btn ghost small", mem.quizHintMap[qKey] ? "Hide Hint" : "Show Hint");
+      hBtn.type = "button";
+      hBtn.addEventListener("click", () => { mem.quizHintMap[qKey] = !mem.quizHintMap[qKey]; render(); });
+      hintRow.appendChild(hBtn);
+      card.appendChild(hintRow);
+      if (mem.quizHintMap[qKey]) {
+        const hProse = el("div", "notice info small-text");
+        renderMarkdown(hProse, q.hint);
+        card.appendChild(hProse);
+      }
+    }
+
+    if (q.type === "mcq" && Array.isArray(q.choices)) {
+      const cList = el("div", "stack-xs");
+      q.choices.forEach((choiceTxt, idx) => {
+        const answered = curAns && curAns.selected_index !== undefined;
+        const isSel = answered && Number(curAns.selected_index) === idx;
+        const isCorr = Number(q.correct_index) === idx;
+        let cls = "quiz-choice";
+        if (answered && isCorr) cls += " correct";
+        else if (answered && isSel && !isCorr) cls += " wrong";
+        const cBtn = el("button", cls);
+        cBtn.type = "button";
+        cBtn.appendChild(el("strong", null, String.fromCharCode(65 + idx) + "."));
+        const span = el("span", "prose");
+        appendInlineFormatted(span, String(choiceTxt));
+        cBtn.appendChild(span);
+        cBtn.addEventListener("click", () => withBusy("qAns", async () => {
+          const nextAns = Object.assign({}, ansMap, { [String(q.id)]: { selected_index: idx } });
+          await saveQuizAnswers(quiz, nextAns);
+          if (o.onAnswered) o.onAnswered(idx === Number(q.correct_index));
+        }).catch((e) => showToast(e.message, "error")));
+        cList.appendChild(cBtn);
+      });
+      card.appendChild(cList);
+      if (curAns && q.explanation) {
+        const expBox = el("div", "notice " + (Number(curAns.selected_index) === Number(q.correct_index) ? "ok" : "warn"));
+        renderMarkdown(expBox, q.explanation);
+        card.appendChild(expBox);
+      }
+    } else {
+      const ta = el("textarea");
+      ta.rows = 3;
+      ta.placeholder = "Write your draft answer or notes...";
+      ta.value = (curAns && curAns.text) || "";
+      card.appendChild(ta);
+
+      const btnRow = el("div", "row-wrap");
+      const revBtn = el("button", "btn secondary small", (mem.quizRevealMap[qKey] || (curAns && curAns.self_correct !== undefined)) ? "Hide Answer" : "Reveal Answer");
+      revBtn.type = "button";
+      revBtn.addEventListener("click", () => { mem.quizRevealMap[qKey] = !mem.quizRevealMap[qKey]; render(); });
+      btnRow.appendChild(revBtn);
+
+      const okBtn = el("button", "btn ok small", "Got It Right");
+      okBtn.type = "button";
+      okBtn.addEventListener("click", () => withBusy("qAns", async () => {
+        const nextAns = Object.assign({}, ansMap, { [String(q.id)]: { text: ta.value, self_correct: true } });
+        await saveQuizAnswers(quiz, nextAns);
+        mem.quizRevealMap[qKey] = true;
+        if (o.onAnswered) o.onAnswered(true);
+      }).catch((e) => showToast(e.message, "error")));
+      btnRow.appendChild(okBtn);
+
+      const missBtn = el("button", "btn secondary small", "Review Again");
+      missBtn.type = "button";
+      missBtn.addEventListener("click", () => withBusy("qAns", async () => {
+        const nextAns = Object.assign({}, ansMap, { [String(q.id)]: { text: ta.value, self_correct: false } });
+        await saveQuizAnswers(quiz, nextAns);
+        mem.quizRevealMap[qKey] = true;
+        if (o.onAnswered) o.onAnswered(false);
+      }).catch((e) => showToast(e.message, "error")));
+      btnRow.appendChild(missBtn);
+      card.appendChild(btnRow);
+
+      if (mem.quizRevealMap[qKey] || (curAns && curAns.self_correct !== undefined)) {
+        const ansBox = el("div", "notice info prose");
+        renderMarkdown(ansBox, `**Expected Answer:** ${q.expected_answer || ""}\n\n${q.explanation || ""}`);
+        card.appendChild(ansBox);
+      }
+    }
+    return card;
+  }
+
+  function renderReviewTab(wrap) {
+    if (mem.reviewSubView === "session" && mem.sprintSession) {
+      const ss = mem.sprintSession;
+      const total = ss.queue.length;
+      const done = Math.min(ss.idx, total);
+
+      const topBar = el("section", "panel stack-sm");
+      const hRow = el("div", "row-between");
+      const exitBtn = el("button", "btn secondary small", "Exit Session");
+      exitBtn.type = "button";
+      exitBtn.addEventListener("click", () => { mem.reviewSubView = "overview"; render(); });
+      const titleSpan = el("strong", null, ss.title);
+      const clockSpan = el("span", "badge info tabular", `${done}/${total}`);
+      clockSpan.id = "sprint-clock";
+      const elapsedS = Math.floor((Date.now() - ss.startedAtMs) / 1000);
+      const targetS = ss.targetMins * 60;
+      const remS = Math.max(0, targetS - elapsedS);
+      const remM = String(Math.floor(remS / 60)).padStart(2, "0");
+      const remSec = String(remS % 60).padStart(2, "0");
+      clockSpan.textContent = `${done}/${total} · ${remM}:${remSec}`;
+      hRow.append(exitBtn, titleSpan, clockSpan);
+      topBar.appendChild(hRow);
+
+      const track = el("div", "progress-track");
+      const fill = el("div", "progress-fill" + (done >= total ? " ok" : ""));
+      fill.style.width = `${total ? Math.round((done * 100) / total) : 0}%`;
+      track.appendChild(fill);
+      topBar.appendChild(track);
+      wrap.appendChild(topBar);
+
+      if (ss.idx >= total) {
+        const fin = el("section", "panel stack-md");
+        fin.appendChild(el("h2", "panel-title", "Session Complete"));
+        const ratedTotal = ss.doneRatings[1] + ss.doneRatings[2] + ss.doneRatings[3] + ss.doneRatings[4];
+        const goodEasy = ss.doneRatings[3] + ss.doneRatings[4];
+        const acc = ratedTotal ? Math.round((goodEasy * 100) / ratedTotal) : 100;
+        const mStrip = el("div", "meta-strip");
+        for (const [k, v] of [
+          ["Cards Rated", String(ratedTotal)],
+          ["Recall Rate", `${acc}%`],
+          ["Quiz Drills", `${ss.quizDone.correct}/${ss.quizDone.total}`],
+          ["Duration", `${Math.max(1, Math.round((Date.now() - ss.startedAtMs) / 60000))} min`],
+        ]) {
+          const cell = el("div", "meta-cell");
+          cell.appendChild(el("div", "meta-label", k));
+          cell.appendChild(el("div", "meta-value tabular", v));
+          mStrip.appendChild(cell);
+        }
+        fin.appendChild(mStrip);
+        const btnRow = el("div", "row-wrap");
+        const moreBtn = el("button", "btn primary", "+5 More Minutes");
+        moreBtn.type = "button";
+        moreBtn.addEventListener("click", () => startMixedSprint(5, mem.reviewSubjectFilter));
+        const doneBtn = el("button", "btn secondary", "Back to Study Overview");
+        doneBtn.type = "button";
+        doneBtn.addEventListener("click", () => { mem.sprintSession = null; mem.reviewSubView = "overview"; render(); });
+        btnRow.append(moreBtn, doneBtn);
+        fin.appendChild(btnRow);
+        wrap.appendChild(fin);
+        return;
+      }
+
+      const item = ss.queue[ss.idx];
+      if (item.kind === "card") {
+        const card = item.card;
+        const stage = el("div", "srs-card-stage");
+        const inner = el("div", "srs-card-inner" + (ss.flipped ? " is-flipped" : ""));
+
+        const frontFace = el("div", "srs-card-face srs-card-front");
+        const fTop = el("div", "row-between");
+        const fTags = el("div", "row-wrap");
+        fTags.appendChild(el("span", "badge info", card.subject));
+        if (item.examUrgent) fTags.appendChild(el("span", "badge warn", "Exam Focus"));
+        fTags.appendChild(el("span", "badge neutral", card.card_type || "basic"));
+        fTop.appendChild(fTags);
+        fTop.appendChild(el("span", "small-text muted", "Prompt"));
+        frontFace.appendChild(fTop);
+
+        const fBody = el("div", "srs-card-body prose");
+        renderMarkdown(fBody, card.front_md || "");
+        frontFace.appendChild(fBody);
+
+        const fFoot = el("div", "row-between");
+        if (card.hint_md) {
+          const hBtn = el("button", "btn ghost small", ss.hintOpen ? "Hide Hint" : "Show Hint");
+          hBtn.type = "button";
+          hBtn.addEventListener("click", (ev) => { ev.stopPropagation(); ss.hintOpen = !ss.hintOpen; render(); });
+          fFoot.appendChild(hBtn);
+        } else {
+          fFoot.appendChild(el("span", "small-text muted", item.deckTitle || ""));
+        }
+        fFoot.appendChild(el("span", "small-text muted", "Tap card to reveal answer"));
+        frontFace.appendChild(fFoot);
+        if (card.hint_md && ss.hintOpen) {
+          const hBox = el("div", "notice info small-text");
+          renderMarkdown(hBox, card.hint_md);
+          frontFace.appendChild(hBox);
+        }
+
+        const backFace = el("div", "srs-card-face srs-card-back");
+        const bTop = el("div", "row-between");
+        bTop.appendChild(el("span", "badge ok", "Answer"));
+        bTop.appendChild(el("span", "small-text muted tabular", `Reps ${card.reps || 0} · Ease ${Number(card.ease_factor || 2.5).toFixed(2)}`));
+        backFace.appendChild(bTop);
+
+        const bBody = el("div", "srs-card-body prose");
+        renderMarkdown(bBody, card.back_md || "");
+        backFace.appendChild(bBody);
+
+        const bFoot = el("div", "row-between");
+        bFoot.appendChild(el("span", "small-text muted", item.deckTitle || ""));
+        bFoot.appendChild(el("span", "small-text muted", "Tap card to view prompt"));
+        backFace.appendChild(bFoot);
+
+        inner.append(frontFace, backFace);
+        inner.addEventListener("click", () => { ss.flipped = !ss.flipped; render(); });
+        stage.appendChild(inner);
+        wrap.appendChild(stage);
+
+        if (!ss.flipped) {
+          const revAction = el("button", "btn primary", "Flip to Reveal Answer");
+          revAction.type = "button";
+          revAction.prepend(svgIcon("flip", 16));
+          revAction.addEventListener("click", () => { ss.flipped = true; render(); });
+          wrap.appendChild(revAction);
+        } else {
+          const nowTs = Math.floor(Date.now() / 1000);
+          const dock = el("div", "srs-rate-dock");
+          for (const [rNum, rCls, rTitle] of [
+            [1, "again", "Again"],
+            [2, "hard", "Hard"],
+            [3, "good", "Good"],
+            [4, "easy", "Easy"],
+          ]) {
+            const pred = computeSm2Transition(card, rNum, nowTs);
+            const rBtn = el("button", `srs-rate-btn ${rCls}`);
+            rBtn.type = "button";
+            rBtn.disabled = !!mem.busy.srsRate;
+            rBtn.appendChild(el("span", "srs-rate-title", rTitle));
+            rBtn.appendChild(el("span", "srs-rate-ivl tabular", pred.label));
+            rBtn.addEventListener("click", () => withBusy("srsRate", async () => {
+              await rateFlashcard(card, rNum);
+            }).catch((e) => showToast(e.message, "error")));
+            dock.appendChild(rBtn);
+          }
+          wrap.appendChild(dock);
+        }
+      } else if (item.kind === "quiz_q") {
+        const drillPanel = el("section", "panel stack-md");
+        const qCard = renderQuizQuestionCard(item.question, item.quiz, item.quiz.answers_json || {}, {
+          labelPrefix: `${item.quiz.subject} · Quick Drill`,
+          badgeText: item.missedBefore ? "Missed Previously" : "Practice Question",
+          onAnswered: (wasCorrect) => {
+            ss.quizDone.total += 1;
+            if (wasCorrect) ss.quizDone.correct += 1;
+          },
+        });
+        drillPanel.appendChild(qCard);
+        const nxtBtn = el("button", "btn primary", ss.idx + 1 < total ? "Next Review Item" : "Finish Session");
+        nxtBtn.type = "button";
+        nxtBtn.addEventListener("click", () => {
+          ss.idx += 1;
+          ss.flipped = false;
+          ss.hintOpen = false;
+          ss.itemStartedMs = Date.now();
+          render();
+        });
+        drillPanel.appendChild(nxtBtn);
+        wrap.appendChild(drillPanel);
+      }
+      return;
+    }
+
+    if (mem.reviewSubView === "deck") {
+      const deck = mem.srsDecks.find((d) => d.deck_key === mem.selectedDeckKey) || mem.srsDecks[0];
+      if (!deck) {
+        mem.reviewSubView = "overview";
+      } else {
+        const dPanel = el("section", "panel stack-md");
+        const topR = el("div", "row-between");
+        const backBtn = el("button", "btn secondary small", "All Decks");
+        backBtn.type = "button";
+        backBtn.prepend(svgIcon("chevLeft", 15));
+        backBtn.addEventListener("click", () => { mem.reviewSubView = "overview"; render(); });
+        const actR = el("div", "row-wrap");
+        const studyBtn = el("button", "btn primary small", "Study Deck");
+        studyBtn.type = "button";
+        studyBtn.prepend(svgIcon("play", 14));
+        studyBtn.addEventListener("click", () => startDeckStudySession(deck.deck_key));
+        const addToggle = el("button", "btn secondary small", mem.showNewCardForm ? "Close Form" : "Add Card");
+        addToggle.type = "button";
+        addToggle.prepend(svgIcon("plus", 14));
+        addToggle.addEventListener("click", () => { mem.showNewCardForm = !mem.showNewCardForm; render(); });
+        actR.append(studyBtn, addToggle);
+        topR.append(backBtn, actR);
+        dPanel.appendChild(topR);
+
+        dPanel.appendChild(el("h2", "panel-title", deck.title));
+        dPanel.appendChild(el("span", "small-text muted", `${deck.subject}${deck.exam_date ? " · Exam " + deck.exam_date : ""} · ${deck.source_summary || ""}`));
+
+        if (mem.showNewCardForm) {
+          const cf = el("form", "item-box stack-sm");
+          const tSel = el("select");
+          for (const [tv, tl] of [["basic", "Basic Q&A"], ["formula", "Formula / Law"], ["cloze", "Fill-in Concept"]]) {
+            const opt = el("option", null, tl);
+            opt.value = tv;
+            tSel.appendChild(opt);
+          }
+          const fIn = el("textarea");
+          fIn.rows = 2;
+          fIn.placeholder = "Front prompt or formula ask (supports $LaTeX$)...";
+          const bIn = el("textarea");
+          bIn.rows = 3;
+          bIn.placeholder = "Back answer / explanation...";
+          const hIn = el("input");
+          hIn.type = "text";
+          hIn.placeholder = "Optional short hint...";
+          const subBtn = el("button", "btn primary small", mem.busy.addCard ? "Saving..." : "Save Flashcard");
+          subBtn.type = "submit";
+          subBtn.disabled = !!mem.busy.addCard;
+          cf.append(tSel, fIn, bIn, hIn, subBtn);
+          cf.addEventListener("submit", (e) => {
+            e.preventDefault();
+            withBusy("addCard", async () => {
+              await createMobileCard(deck.deck_key, fIn.value, bIn.value, hIn.value, tSel.value);
+              mem.showNewCardForm = false;
+              showToast("Flashcard added & synced!", "ok");
+            }).catch((err) => showToast(err.message, "error"));
+          });
+          dPanel.appendChild(cf);
+        }
+
+        const qIn = el("input");
+        qIn.type = "search";
+        qIn.placeholder = "Filter cards in this deck...";
+        qIn.value = mem.reviewCardFilter;
+        qIn.addEventListener("input", () => { mem.reviewCardFilter = qIn.value; render(); });
+        dPanel.appendChild(qIn);
+
+        const needle = mem.reviewCardFilter.trim().toLowerCase();
+        const cards = mem.srsCards.filter((c) => c.deck_key === deck.deck_key && (!needle || `${c.front_md} ${c.back_md}`.toLowerCase().includes(needle)));
+        const nowTs = Math.floor(Date.now() / 1000);
+        if (!cards.length) {
+          dPanel.appendChild(el("p", "muted", "No flashcards match this filter."));
+        } else {
+          for (const c of cards) {
+            const item = el("div", "item-box stack-xs");
+            const rTop = el("div", "row-between");
+            const stText = Number(c.interval_days || 0) >= 7 ? "Mastered" : (c.state === "new" ? "New" : (Number(c.due_at || 0) <= nowTs ? "Due Now" : formatIntervalShort(c.interval_days, Number(c.due_at || 0) - nowTs)));
+            const stCls = stText === "Mastered" ? "ok" : (stText === "Due Now" ? "warn" : "info");
+            rTop.appendChild(el("span", `badge ${stCls} tabular`, `${c.card_type} · ${stText}`));
+            const delB = el("button", "btn ghost small", "Delete");
+            delB.type = "button";
+            delB.addEventListener("click", () => withBusy("delCard", async () => {
+              await sbFetch(`/rest/v1/schoolhub_srs_cards?user_id=eq.${encodeURIComponent(mem.userId)}&card_key=eq.${encodeURIComponent(c.card_key)}`, { method: "DELETE" });
+              mem.srsCards = mem.srsCards.filter((x) => x.card_key !== c.card_key);
+              showToast("Card removed.", "ok");
+            }).catch((e) => showToast(e.message, "error")));
+            rTop.appendChild(delB);
+            item.appendChild(rTop);
+            const fp = el("div", "prose small-text");
+            renderMarkdown(fp, `**Q:** ${c.front_md}`);
+            const bp = el("div", "prose small-text muted");
+            renderMarkdown(bp, `**A:** ${c.back_md}`);
+            item.append(fp, bp);
+            dPanel.appendChild(item);
+          }
+        }
+        wrap.appendChild(dPanel);
+        return;
+      }
+    }
+
+    // Overview & Decks Studio
+    const snap = computeSrsStatsSnapshot(mem.reviewSubjectFilter);
+    const subjChoices = Array.from(new Set(
+      mem.classes.map((c) => c.name).concat(mem.srsDecks.map((d) => d.subject)).concat(mem.quizzes.map((q) => q.subject)).filter(Boolean)
+    )).sort();
+
+    const sprintPanel = el("section", "sprint-hero");
+    const topHdr = el("div", "row-between");
+    const hBox = el("div", "stack-xs");
+    hBox.appendChild(el("h2", "panel-title", "Spaced Repetition Studio"));
+    hBox.appendChild(el("span", "small-text muted", "Mixed 10-minute review pulls overdue flashcards, upcoming tests, and missed quiz questions."));
+    topHdr.appendChild(hBox);
+    sprintPanel.appendChild(topHdr);
+
+    const kpiRow = el("div", "meta-strip");
+    for (const [k, v] of [
+      ["Due Now", String(snap.dueNow)],
+      ["New Ready", String(snap.newReady)],
+      ["Reviewed Today", String(snap.reviewedToday)],
+      ["Streak", `${snap.streakDays}d`],
+    ]) {
+      const cell = el("div", "meta-cell");
+      cell.appendChild(el("div", "meta-label", k));
+      cell.appendChild(el("div", "meta-value tabular", v));
+      kpiRow.appendChild(cell);
+    }
+    sprintPanel.appendChild(kpiRow);
+
+    const cfgRow = el("div", "row-between");
+    const durSeg = el("div", "segmented");
+    for (const m of [5, 10, 15]) {
+      const dbBtn = el("button", "seg-btn tabular" + (mem.sprintMinutes === m ? " active" : ""), `${m} min`);
+      dbBtn.type = "button";
+      dbBtn.addEventListener("click", () => { mem.sprintMinutes = m; render(); });
+      durSeg.appendChild(dbBtn);
+    }
+    const subjSel = el("select");
+    subjSel.style.maxWidth = "210px";
+    const allOpt = el("option", null, "All Classes");
+    allOpt.value = "";
+    subjSel.appendChild(allOpt);
+    for (const sName of subjChoices) {
+      const opt = el("option", null, sName);
+      opt.value = sName;
+      subjSel.appendChild(opt);
+    }
+    subjSel.value = mem.reviewSubjectFilter;
+    subjSel.addEventListener("change", () => { mem.reviewSubjectFilter = subjSel.value; render(); });
+    cfgRow.append(durSeg, subjSel);
+    sprintPanel.appendChild(cfgRow);
+
+    const previewPlan = buildMixedSprintItems(mem.sprintMinutes, mem.reviewSubjectFilter);
+    const launchBtn = el("button", "btn primary", previewPlan.items.length ? `Start ${mem.sprintMinutes}-Min Mixed Sprint (${previewPlan.items.length} items)` : "No Items Ready Yet — Add or Generate Cards");
+    launchBtn.type = "button";
+    launchBtn.disabled = !previewPlan.items.length;
+    launchBtn.prepend(svgIcon("play", 16));
+    launchBtn.addEventListener("click", () => startMixedSprint(mem.sprintMinutes, mem.reviewSubjectFilter));
+    sprintPanel.appendChild(launchBtn);
+    wrap.appendChild(sprintPanel);
+
+    const fPanel = el("section", "panel stack-sm");
+    fPanel.appendChild(el("h2", "panel-title", "7-Day Memory Forecast"));
+    const maxDue = Math.max(1, ...snap.forecast.map((f) => f.due_count));
+    const fGrid = el("div", "srs-forecast");
+    for (const fd of snap.forecast) {
+      const col = el("div", "srs-fcol");
+      col.appendChild(el("span", "srs-fnum tabular", String(fd.due_count)));
+      const bw = el("div", "srs-fbar-wrap");
+      const bar = el("div", "srs-fbar" + (fd.is_today ? " is-today" : ""));
+      bar.style.height = fd.due_count ? `${Math.max(12, Math.round((fd.due_count * 100) / maxDue))}%` : "4px";
+      bw.appendChild(bar);
+      col.append(bw, el("span", "srs-flbl", fd.day_label));
+      fGrid.appendChild(col);
+    }
+    fPanel.appendChild(fGrid);
+    wrap.appendChild(fPanel);
+
+    const decksPanel = el("section", "panel stack-md");
+    const dHdr = el("div", "row-between");
+    dHdr.appendChild(el("h2", "panel-title", `Flashcard Decks (${snap.decks.length})`));
+    const dActions = el("div", "row-wrap");
+    const newD = el("button", "btn secondary small", mem.showNewDeckForm ? "Close" : "New Deck");
+    newD.type = "button";
+    newD.prepend(svgIcon("plus", 14));
+    newD.addEventListener("click", () => { mem.showNewDeckForm = !mem.showNewDeckForm; render(); });
+    const aiGenBtn = el("button", "btn secondary small", "AI Build Deck");
+    aiGenBtn.type = "button";
+    aiGenBtn.prepend(svgIcon("bot", 14));
+    aiGenBtn.addEventListener("click", () => {
+      const focusSubj = mem.reviewSubjectFilter || (snap.nextUrgentTest ? snap.nextUrgentTest.subject : (subjChoices[0] || ""));
+      mem.agentDraft = focusSubj ? `Generate a 12-card spaced repetition flashcard deck for ${focusSubj} from my latest notes, homework, and textbook chapters.` : "Generate spaced repetition flashcards for my next upcoming test.";
+      mem.activeTab = "agent";
+      render();
+    });
+    dActions.append(newD, aiGenBtn);
+    dHdr.appendChild(dActions);
+    decksPanel.appendChild(dHdr);
+
+    if (mem.showNewDeckForm) {
+      const nf = el("form", "item-box stack-sm");
+      const ns = el("input");
+      ns.type = "text";
+      ns.placeholder = "Subject (e.g. MATHEMATIQUES, HI GE BFI)";
+      ns.value = mem.reviewSubjectFilter || (subjChoices[0] || "");
+      const nt = el("input");
+      nt.type = "text";
+      nt.placeholder = "Deck title (e.g. Chapter 4 Formulas)";
+      const ne = el("input");
+      ne.type = "date";
+      const nb = el("button", "btn primary small", mem.busy.addDeck ? "Creating..." : "Create Deck");
+      nb.type = "submit";
+      nb.disabled = !!mem.busy.addDeck;
+      nf.append(ns, nt, ne, nb);
+      nf.addEventListener("submit", (e) => {
+        e.preventDefault();
+        withBusy("addDeck", async () => {
+          await createMobileDeck(ns.value, nt.value, "", ne.value);
+          mem.showNewDeckForm = false;
+          mem.reviewSubView = "deck";
+          showToast("Deck created! Add your first flashcard.", "ok");
+        }).catch((err) => showToast(err.message, "error"));
+      });
+      decksPanel.appendChild(nf);
+    }
+
+    if (!snap.decks.length) {
+      decksPanel.appendChild(el("p", "muted", "No flashcard decks yet. Tap 'AI Build Deck' to have your Agent generate one from your class materials, save missed Quiz questions as flashcards, or create your own deck."));
+    } else {
+      for (const dk of snap.decks) {
+        const card = el("div", "srs-deck-card");
+        const r1 = el("div", "row-between");
+        const lft = el("div", "stack-xs");
+        lft.appendChild(el("strong", null, dk.title));
+        lft.appendChild(el("span", "small-text muted", `${dk.subject}${dk.exam_date ? " · Test " + dk.exam_date : ""} · ${dk.total_cards} cards`));
+        r1.appendChild(lft);
+        const badges = el("div", "row-wrap");
+        if (dk.due_count) badges.appendChild(el("span", "badge warn tabular", `${dk.due_count} due`));
+        if (dk.new_count) badges.appendChild(el("span", "badge info tabular", `${dk.new_count} new`));
+        if (!dk.due_count && !dk.new_count && dk.total_cards) badges.appendChild(el("span", "badge ok", "Caught Up"));
+        r1.appendChild(badges);
+        card.appendChild(r1);
+
+        const pTrack = el("div", "progress-track");
+        const pFill = el("div", "progress-fill ok");
+        pFill.style.width = `${dk.mastery_pct}%`;
+        pTrack.appendChild(pFill);
+        card.appendChild(pTrack);
+
+        const r2 = el("div", "row-between");
+        r2.appendChild(el("span", "small-text muted tabular", `${dk.mastery_pct}% mastered (${dk.mastered_count}/${dk.total_cards})`));
+        const dBtns = el("div", "row-wrap");
+        const brBtn = el("button", "btn secondary small", "Browse");
+        brBtn.type = "button";
+        brBtn.addEventListener("click", () => { mem.selectedDeckKey = dk.deck_key; mem.reviewSubView = "deck"; render(); });
+        const stBtn = el("button", "btn primary small", "Study");
+        stBtn.type = "button";
+        stBtn.addEventListener("click", () => startDeckStudySession(dk.deck_key));
+        dBtns.append(brBtn, stBtn);
+        r2.appendChild(dBtns);
+        card.appendChild(r2);
+        decksPanel.appendChild(card);
+      }
+    }
+    wrap.appendChild(decksPanel);
+  }
+
   function renderQuizzesTab(wrap) {
     const split = el("div", "split-view");
     const listPanel = el("section", "panel stack-sm");
-    listPanel.appendChild(el("h2", "panel-title", `Practice Quizzes (${mem.quizzes.length})`));
+    listPanel.appendChild(el("h2", "panel-title", `Practice Tests (${mem.quizzes.length})`));
     if (!mem.quizzes.length) {
-      listPanel.appendChild(el("p", "muted", "Generate quizzes on your home School Hub and they will sync here automatically."));
+      listPanel.appendChild(el("p", "muted", "Generate practice tests on your home School Hub or via AI Agent and they will sync here automatically."));
     } else {
       for (const qz of mem.quizzes) {
         const card = el("div", "item-box interactive stack-xs" + (qz.local_quiz_id === mem.selectedQuizId ? " selected" : ""));
@@ -1725,7 +2874,12 @@
         top.appendChild(el("span", "badge info tabular", `${qz.score_correct}/${qz.score_total || qz.question_count}`));
         card.appendChild(top);
         card.appendChild(el("div", "small-text muted", `${qz.subject} · ${qz.difficulty}`));
-        card.addEventListener("click", () => { mem.selectedQuizId = qz.local_quiz_id; render(); });
+        card.addEventListener("click", () => {
+          mem.selectedQuizId = qz.local_quiz_id;
+          mem.quizStepIdx = 0;
+          mem.quizStartedMs = Date.now();
+          render();
+        });
         listPanel.appendChild(card);
       }
     }
@@ -1734,109 +2888,93 @@
     const player = el("section", "panel stack-md");
     const selected = mem.quizzes.find((q) => q.local_quiz_id === mem.selectedQuizId) || mem.quizzes[0];
     if (!selected) {
-      player.appendChild(el("h2", "panel-title", "Quiz Player"));
-      player.appendChild(el("p", "muted", "Select a synced quiz to practice on your phone."));
+      player.appendChild(el("h2", "panel-title", "Practice Test Player"));
+      player.appendChild(el("p", "muted", "Select a synced practice test to begin."));
     } else {
+      const questions = Array.isArray(selected.questions_json) ? selected.questions_json : [];
+      const ansMap = Object.assign({}, selected.answers_json || {});
+      const answeredCount = questions.filter((q) => !!ansMap[String(q.id)]).length;
+
       const pHead = el("div", "row-between");
       const pBox = el("div", "stack-xs");
       pBox.appendChild(el("h2", "panel-title", selected.title));
-      pBox.appendChild(el("span", "small-text muted", `${selected.subject} · ${selected.source_summary || ""}`));
+      pBox.appendChild(el("span", "small-text muted", `${selected.subject} · ${selected.difficulty} · ${answeredCount}/${questions.length} answered`));
       pHead.appendChild(pBox);
       pHead.appendChild(el("span", "badge ok tabular", `Score: ${selected.score_correct}/${selected.score_total || selected.question_count}`));
       player.appendChild(pHead);
 
-      const questions = Array.isArray(selected.questions_json) ? selected.questions_json : [];
-      const ansMap = Object.assign({}, selected.answers_json || {});
+      const pTrack = el("div", "progress-track");
+      const pFill = el("div", "progress-fill ok");
+      pFill.style.width = `${questions.length ? Math.round((answeredCount * 100) / questions.length) : 0}%`;
+      pTrack.appendChild(pFill);
+      player.appendChild(pTrack);
 
-      for (const q of questions) {
-        const qKey = `${selected.local_quiz_id}:${q.id}`;
-        const curAns = ansMap[String(q.id)] || null;
-        const card = el("div", "item-box stack-sm");
-        card.appendChild(el("strong", "small-text", `Question ${q.id} (${q.type === "mcq" ? "Multiple Choice" : "Free Response"})`));
-        const qProse = el("div", "prose");
-        renderMarkdown(qProse, q.question || "");
-        card.appendChild(qProse);
+      const modeRow = el("div", "row-between");
+      const mSeg = el("div", "segmented");
+      for (const [mId, mLbl] of [["focus", "Focus Test Mode"], ["list", "All Questions"]]) {
+        const b = el("button", "seg-btn" + (mem.quizPlayMode === mId ? " active" : ""), mLbl);
+        b.type = "button";
+        b.addEventListener("click", () => { mem.quizPlayMode = mId; render(); });
+        mSeg.appendChild(b);
+      }
+      const saveCardsBtn = el("button", "btn secondary small", mem.busy.toSrs ? "Saving..." : "Missed -> Flashcards");
+      saveCardsBtn.type = "button";
+      saveCardsBtn.disabled = !!mem.busy.toSrs || !questions.length;
+      saveCardsBtn.prepend(svgIcon("layers", 14));
+      saveCardsBtn.addEventListener("click", () => withBusy("toSrs", async () => {
+        await convertMissedQuizToDeck(selected);
+        mem.reviewSubView = "deck";
+        mem.activeTab = "review";
+      }).catch((e) => showToast(e.message, "error")));
+      modeRow.append(mSeg, saveCardsBtn);
+      player.appendChild(modeRow);
 
-        if (q.hint) {
-          const hintRow = el("div", "row-wrap");
-          const hBtn = el("button", "btn ghost small", mem.quizHintMap[qKey] ? "Hide Hint" : "Show Hint");
-          hBtn.type = "button";
-          hBtn.addEventListener("click", () => { mem.quizHintMap[qKey] = !mem.quizHintMap[qKey]; render(); });
-          hintRow.appendChild(hBtn);
-          card.appendChild(hintRow);
-          if (mem.quizHintMap[qKey]) {
-            const hProse = el("div", "notice info small-text");
-            renderMarkdown(hProse, q.hint);
-            card.appendChild(hProse);
+      if (mem.quizPlayMode === "focus" && questions.length) {
+        const curIdx = Math.max(0, Math.min(mem.quizStepIdx, questions.length - 1));
+        const navChips = el("div", "row-wrap");
+        questions.forEach((qq, i) => {
+          const a = ansMap[String(qq.id)];
+          let cls = "chip tabular";
+          if (i === curIdx) cls += " active";
+          const qb = el("button", cls, String(i + 1) + (a ? " ·" : ""));
+          qb.type = "button";
+          qb.addEventListener("click", () => { mem.quizStepIdx = i; render(); });
+          navChips.appendChild(qb);
+        });
+        player.appendChild(navChips);
+
+        const qItem = questions[curIdx];
+        player.appendChild(renderQuizQuestionCard(qItem, selected, ansMap, {
+          labelPrefix: `Question ${curIdx + 1} of ${questions.length} (${qItem.type === "mcq" ? "Multiple Choice" : "Free Response"})`,
+        }));
+
+        const stepRow = el("div", "row-between");
+        const prevQ = el("button", "btn secondary small", "Previous");
+        prevQ.type = "button";
+        prevQ.disabled = curIdx <= 0;
+        prevQ.prepend(svgIcon("chevLeft", 14));
+        prevQ.addEventListener("click", () => { mem.quizStepIdx = Math.max(0, curIdx - 1); render(); });
+        const nextQ = el("button", "btn primary small", curIdx + 1 < questions.length ? "Next Question" : "Save Missed to Review");
+        nextQ.type = "button";
+        if (curIdx + 1 < questions.length) nextQ.appendChild(svgIcon("chevRight", 14));
+        nextQ.addEventListener("click", () => {
+          if (curIdx + 1 < questions.length) {
+            mem.quizStepIdx = curIdx + 1;
+            render();
+          } else {
+            withBusy("toSrs", async () => {
+              await convertMissedQuizToDeck(selected);
+              mem.reviewSubView = "deck";
+              mem.activeTab = "review";
+            }).catch((e) => showToast(e.message, "error"));
           }
+        });
+        stepRow.append(prevQ, nextQ);
+        player.appendChild(stepRow);
+      } else {
+        for (const q of questions) {
+          player.appendChild(renderQuizQuestionCard(q, selected, ansMap));
         }
-
-        if (q.type === "mcq" && Array.isArray(q.choices)) {
-          const cList = el("div", "stack-xs");
-          q.choices.forEach((choiceTxt, idx) => {
-            const answered = curAns && curAns.selected_index !== undefined;
-            const isSel = answered && Number(curAns.selected_index) === idx;
-            const isCorr = Number(q.correct_index) === idx;
-            let cls = "quiz-choice";
-            if (answered && isCorr) cls += " correct";
-            else if (answered && isSel && !isCorr) cls += " wrong";
-            const cBtn = el("button", cls);
-            cBtn.type = "button";
-            cBtn.appendChild(el("strong", null, String.fromCharCode(65 + idx) + "."));
-            const span = el("span", "prose");
-            appendInlineFormatted(span, String(choiceTxt));
-            cBtn.appendChild(span);
-            cBtn.addEventListener("click", () => withBusy("qAns", async () => {
-              const nextAns = Object.assign({}, ansMap, { [String(q.id)]: { selected_index: idx } });
-              await saveQuizAnswers(selected, nextAns);
-            }).catch((e) => showToast(e.message, "error")));
-            cList.appendChild(cBtn);
-          });
-          card.appendChild(cList);
-          if (curAns && q.explanation) {
-            const expBox = el("div", "notice " + (Number(curAns.selected_index) === Number(q.correct_index) ? "ok" : "warn"));
-            renderMarkdown(expBox, q.explanation);
-            card.appendChild(expBox);
-          }
-        } else {
-          const ta = el("textarea");
-          ta.rows = 3;
-          ta.placeholder = "Write your draft answer or notes...";
-          ta.value = (curAns && curAns.text) || "";
-          card.appendChild(ta);
-
-          const btnRow = el("div", "row-wrap");
-          const revBtn = el("button", "btn secondary small", (mem.quizRevealMap[qKey] || (curAns && curAns.self_correct !== undefined)) ? "Hide Answer" : "Reveal Answer");
-          revBtn.type = "button";
-          revBtn.addEventListener("click", () => { mem.quizRevealMap[qKey] = !mem.quizRevealMap[qKey]; render(); });
-          btnRow.appendChild(revBtn);
-
-          const okBtn = el("button", "btn ok small", "Got It Right");
-          okBtn.type = "button";
-          okBtn.addEventListener("click", () => withBusy("qAns", async () => {
-            const nextAns = Object.assign({}, ansMap, { [String(q.id)]: { text: ta.value, self_correct: true } });
-            await saveQuizAnswers(selected, nextAns);
-            mem.quizRevealMap[qKey] = true;
-          }).catch((e) => showToast(e.message, "error")));
-          btnRow.appendChild(okBtn);
-
-          const missBtn = el("button", "btn secondary small", "Review Again");
-          missBtn.type = "button";
-          missBtn.addEventListener("click", () => withBusy("qAns", async () => {
-            const nextAns = Object.assign({}, ansMap, { [String(q.id)]: { text: ta.value, self_correct: false } });
-            await saveQuizAnswers(selected, nextAns);
-            mem.quizRevealMap[qKey] = true;
-          }).catch((e) => showToast(e.message, "error")));
-          btnRow.appendChild(missBtn);
-          card.appendChild(btnRow);
-
-          if (mem.quizRevealMap[qKey] || (curAns && curAns.self_correct !== undefined)) {
-            const ansBox = el("div", "notice info prose");
-            renderMarkdown(ansBox, `**Expected Answer:** ${q.expected_answer || ""}\n\n${q.explanation || ""}`);
-            card.appendChild(ansBox);
-          }
-        }
-        player.appendChild(card);
       }
     }
     split.appendChild(player);
@@ -1844,6 +2982,7 @@
   }
 
   function render() {
+    applyTheme();
     const root = document.getElementById("app-root");
     root.replaceChildren();
     if (!mem.accessToken) {
@@ -1864,15 +3003,24 @@
     topIn.appendChild(br);
 
     const actions = el("div", "row-wrap");
-    const refBtn = el("button", "btn secondary small", mem.loading ? "Syncing..." : "Refresh");
+    const themeLabel = mem.themeMode === "dark" ? "Dark" : (mem.themeMode === "light" ? "Light" : "Auto");
+    const themeBtn = el("button", "btn ghost small", themeLabel);
+    themeBtn.type = "button";
+    themeBtn.title = "Switch Light / Dark / Auto theme";
+    themeBtn.prepend(svgIcon(mem.themeMode === "dark" ? "moon" : "sun", 14));
+    themeBtn.addEventListener("click", cycleTheme);
+    actions.appendChild(themeBtn);
+
+    const refBtn = el("button", "btn secondary small", mem.loading ? "Syncing..." : "Sync");
     refBtn.type = "button";
     refBtn.disabled = !!mem.loading;
     refBtn.appendChild(svgIcon("refresh", 15));
     refBtn.addEventListener("click", () => loadAllData().catch((e) => showToast(e.message, "error")));
     actions.appendChild(refBtn);
 
-    const outBtn = el("button", "btn ghost small", "Sign Out");
+    const outBtn = el("button", "btn ghost small", "Out");
     outBtn.type = "button";
+    outBtn.title = "Sign Out";
     outBtn.appendChild(svgIcon("logout", 15));
     outBtn.addEventListener("click", () => { clearSession(); render(); });
     actions.appendChild(outBtn);
@@ -1885,15 +3033,16 @@
     nav.ariaLabel = "Primary";
     for (const [id, lbl, ic] of [
       ["today", "Today", "today"],
-      ["agent", "Agent", "bot"],
-      ["calendar", "Calendar", "today"],
+      ["review", "Review", "layers"],
+      ["quizzes", "Quizzes", "quizzes"],
+      ["calendar", "Calendar", "clock"],
       ["homework", "Homework", "homework"],
       ["scans", "Scans", "scans"],
-      ["quizzes", "Quizzes", "quizzes"],
+      ["agent", "Agent", "bot"],
     ]) {
       const b = el("button", "nav-btn" + (mem.activeTab === id ? " active" : ""));
       b.type = "button";
-      b.append(svgIcon(ic, 19), el("span", null, lbl));
+      b.append(svgIcon(ic, 18), el("span", null, lbl));
       b.addEventListener("click", () => { mem.activeTab = id; render(); });
       nav.appendChild(b);
     }
@@ -1902,20 +3051,22 @@
     const mainWrap = el("main", "main-wrap");
     if (mem.loading && !mem.meta && !mem.homework.length && !mem.scans.length) {
       const loadingP = el("section", "panel");
-      loadingP.appendChild(el("p", "muted", "Loading your synced classes, homework, study guides, quizzes, and scans..."));
+      loadingP.appendChild(el("p", "muted", "Loading your synced classes, flashcards, homework, quizzes, and scans..."));
       mainWrap.appendChild(loadingP);
     } else if (mem.activeTab === "today") {
       renderTodayTab(mainWrap);
-    } else if (mem.activeTab === "agent") {
-      renderAgentTab(mainWrap);
+    } else if (mem.activeTab === "review") {
+      renderReviewTab(mainWrap);
+    } else if (mem.activeTab === "quizzes") {
+      renderQuizzesTab(mainWrap);
     } else if (mem.activeTab === "calendar") {
       renderCalendarTab(mainWrap);
     } else if (mem.activeTab === "homework") {
       renderHomeworkTab(mainWrap);
     } else if (mem.activeTab === "scans") {
       renderScansTab(mainWrap);
-    } else if (mem.activeTab === "quizzes") {
-      renderQuizzesTab(mainWrap);
+    } else if (mem.activeTab === "agent") {
+      renderAgentTab(mainWrap);
     }
     shell.appendChild(mainWrap);
     root.appendChild(shell);
@@ -1939,6 +3090,17 @@
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
       e.preventDefault();
     }, { passive: false });
+    setInterval(() => {
+      const clock = document.getElementById("sprint-clock");
+      const ss = mem.sprintSession;
+      if (!clock || !ss || ss.idx >= ss.queue.length) return;
+      const done = Math.min(ss.idx, ss.queue.length);
+      const elapsedS = Math.floor((Date.now() - ss.startedAtMs) / 1000);
+      const remS = Math.max(0, ss.targetMins * 60 - elapsedS);
+      const remM = String(Math.floor(remS / 60)).padStart(2, "0");
+      const remSec = String(remS % 60).padStart(2, "0");
+      clock.textContent = `${done}/${ss.queue.length} · ${remM}:${remSec}`;
+    }, 1000);
   }
 
   document.addEventListener("DOMContentLoaded", () => {
