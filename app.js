@@ -26,6 +26,14 @@
     selectedHwId: null,
     selectedScanId: null,
     selectedQuizId: null,
+    agentSessions: [],
+    agentMessages: [],
+    selectedSessionKey: "",
+    agentDraft: "",
+    agentPollTimer: null,
+    calViewMode: (typeof window !== "undefined" && window.innerWidth < 720) ? "3day" : "week",
+    calAnchorDate: "",
+    calDetail: null,
     pdfPreviewMap: {},
     quizHintMap: {},
     quizRevealMap: {},
@@ -60,6 +68,14 @@
       quizzes: ["M9 11l3 3L22 4", "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"],
       refresh: ["M23 4v6h-6", "M1 20v-6h6", "M3.51 9a9 9 0 0 1 14.85-3.36L23 10", "M1 14l4.64 4.36A9 9 0 0 0 20.49 15"],
       logout: ["M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", "M16 17l5-5-5-5", "M21 12H9"],
+      bot: ["M12 8V4H8", "M4 8h16v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8z", "M9 14v2", "M15 14v2", "M2 14h2", "M20 14h2"],
+      send: ["M22 2L11 13", "M22 2l-7 20-4-9-9-4 20-7z"],
+      stop: ["M6 6h12v12H6z"],
+      doc: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6", "M16 13H8", "M16 17H8"],
+      check: ["M20 6L9 17l-5-5"],
+      alert: ["M12 2L2 20h20L12 2z", "M12 9v4", "M12 17h.01"],
+      chevLeft: ["M15 18l-6-6 6-6"],
+      chevRight: ["M9 18l6-6-6-6"],
     };
     for (const d of (paths[kind] || paths.today)) {
       const p = document.createElementNS(ns, "path");
@@ -429,7 +445,15 @@
     mem.email = String((data.user && data.user.email) || mem.email || "");
   }
 
+  function stopAgentPoll() {
+    if (mem.agentPollTimer) {
+      clearInterval(mem.agentPollTimer);
+      mem.agentPollTimer = null;
+    }
+  }
+
   function clearSession() {
+    stopAgentPoll();
     for (const url of Object.values(mem.pdfPreviewMap)) {
       try { URL.revokeObjectURL(url); } catch (_e) {}
     }
@@ -444,6 +468,10 @@
     mem.homework = [];
     mem.scans = [];
     mem.quizzes = [];
+    mem.agentSessions = [];
+    mem.agentMessages = [];
+    mem.selectedSessionKey = "";
+    mem.calDetail = null;
     mem.pdfPreviewMap = {};
   }
 
@@ -503,18 +531,55 @@
     return jsonBody;
   }
 
+  async function refreshAgentOnly() {
+    if (!mem.accessToken) return;
+    const [asRows, amRows] = await Promise.all([
+      sbFetch("/rest/v1/schoolhub_agent_sessions?select=*&order=updated_at.desc"),
+      sbFetch("/rest/v1/schoolhub_agent_messages?select=*&order=created_at.asc,message_key.asc"),
+    ]);
+    mem.agentSessions = Array.isArray(asRows) ? asRows : [];
+    mem.agentMessages = Array.isArray(amRows) ? amRows : [];
+    if (!mem.selectedSessionKey && mem.agentSessions.length) {
+      mem.selectedSessionKey = mem.agentSessions[0].session_key;
+    }
+  }
+
+  function ensureAgentPoll() {
+    const hasPending = mem.agentMessages.some((m) => m.status === "pending" || m.status === "processing");
+    if (!hasPending) {
+      stopAgentPoll();
+      return;
+    }
+    if (mem.agentPollTimer) return;
+    mem.agentPollTimer = setInterval(async () => {
+      if (!mem.accessToken) { stopAgentPoll(); return; }
+      try {
+        await refreshAgentOnly();
+        const stillPending = mem.agentMessages.some((m) => m.status === "pending" || m.status === "processing");
+        if (!stillPending) {
+          stopAgentPoll();
+          await loadAllData();
+          return;
+        }
+        render();
+      } catch (_e) {}
+    }, 1800);
+  }
+
   async function loadAllData() {
     if (!mem.accessToken) return;
     mem.loading = true;
     render();
     try {
-      const [metaRows, clsRows, schRows, hwRows, scRows, qzRows] = await Promise.all([
+      const [metaRows, clsRows, schRows, hwRows, scRows, qzRows, asRows, amRows] = await Promise.all([
         sbFetch("/rest/v1/schoolhub_meta?select=*&limit=1"),
         sbFetch("/rest/v1/schoolhub_classes?select=*&order=name.asc"),
         sbFetch("/rest/v1/schoolhub_schedule?select=*&order=start_dt.asc"),
         sbFetch("/rest/v1/schoolhub_homework?select=*&order=due_date.asc"),
         sbFetch("/rest/v1/schoolhub_scans?select=*&order=created_at.desc"),
         sbFetch("/rest/v1/schoolhub_quizzes?select=*&order=updated_at.desc"),
+        sbFetch("/rest/v1/schoolhub_agent_sessions?select=*&order=updated_at.desc").catch(() => []),
+        sbFetch("/rest/v1/schoolhub_agent_messages?select=*&order=created_at.asc,message_key.asc").catch(() => []),
       ]);
       mem.meta = (Array.isArray(metaRows) && metaRows[0]) || null;
       mem.classes = Array.isArray(clsRows) ? clsRows : [];
@@ -522,10 +587,15 @@
       mem.homework = Array.isArray(hwRows) ? hwRows : [];
       mem.scans = Array.isArray(scRows) ? scRows : [];
       mem.quizzes = Array.isArray(qzRows) ? qzRows : [];
+      mem.agentSessions = Array.isArray(asRows) ? asRows : [];
+      mem.agentMessages = Array.isArray(amRows) ? amRows : [];
 
       if (!mem.selectedHwId && mem.homework.length) mem.selectedHwId = mem.homework[0].ed_devoir_id;
       if (!mem.selectedScanId && mem.scans.length) mem.selectedScanId = mem.scans[0].scan_id;
       if (!mem.selectedQuizId && mem.quizzes.length) mem.selectedQuizId = mem.quizzes[0].local_quiz_id;
+      if (!mem.selectedSessionKey && mem.agentSessions.length) mem.selectedSessionKey = mem.agentSessions[0].session_key;
+      if (!mem.calAnchorDate) mem.calAnchorDate = todayIso();
+      ensureAgentPoll();
     } finally {
       mem.loading = false;
       render();
@@ -663,36 +733,684 @@
     }
 
     const schedPanel = el("section", "panel stack-sm");
-    schedPanel.appendChild(el("h2", "panel-title", "Schedule (Today & Next Days)"));
-    const byDay = {};
-    for (const ev of mem.schedule) {
-      if (ev.date_str < tStr) continue;
-      if (!byDay[ev.date_str]) byDay[ev.date_str] = [];
-      byDay[ev.date_str].push(ev);
-    }
-    const dayKeys = Object.keys(byDay).sort();
-    if (!dayKeys.length) {
-      schedPanel.appendChild(el("p", "muted", "No upcoming classes synced yet."));
+    const scHead = el("div", "row-between");
+    scHead.appendChild(el("h2", "panel-title", "Today's Classes"));
+    const openCalBtn = el("button", "btn secondary small", "Open Google Calendar");
+    openCalBtn.type = "button";
+    openCalBtn.addEventListener("click", () => { mem.activeTab = "calendar"; render(); });
+    scHead.appendChild(openCalBtn);
+    schedPanel.appendChild(scHead);
+    const todayClasses = mem.schedule.filter((ev) => ev.date_str === tStr && String(ev.subject || "").trim());
+    if (!todayClasses.length) {
+      schedPanel.appendChild(el("p", "muted", "No classes scheduled for today."));
     } else {
-      for (const dStr of dayKeys.slice(0, 7)) {
-        const dayHdr = el("strong", "small-text", dStr === tStr ? `Today (${dStr})` : dStr);
-        schedPanel.appendChild(dayHdr);
-        for (const ev of byDay[dStr]) {
-          const row = el("div", "item-box row-between");
-          const left = el("div", "stack-xs");
-          left.appendChild(el("strong", null, ev.subject));
-          const sub = [ev.room ? "Room " + ev.room : "", ev.teacher].filter(Boolean).join(" · ");
-          if (sub) left.appendChild(el("span", "small-text muted", sub));
-          row.appendChild(left);
-          const right = el("div", "row-wrap");
-          if (ev.is_cancelled) right.appendChild(el("span", "badge error", "Cancelled"));
-          right.appendChild(el("span", "tabular small-text", `${formatTime(ev.start_dt)} – ${formatTime(ev.end_dt)}`));
-          row.appendChild(right);
-          schedPanel.appendChild(row);
-        }
+      for (const ev of todayClasses) {
+        const row = el("div", "item-box row-between");
+        const left = el("div", "stack-xs");
+        left.appendChild(el("strong", null, ev.subject));
+        const sub = [ev.room ? "Room " + ev.room : "", ev.teacher].filter(Boolean).join(" · ");
+        if (sub) left.appendChild(el("span", "small-text muted", sub));
+        row.appendChild(left);
+        const right = el("div", "row-wrap");
+        if (ev.is_cancelled) right.appendChild(el("span", "badge error", "Cancelled"));
+        right.appendChild(el("span", "tabular small-text", `${formatTime(ev.start_dt)} – ${formatTime(ev.end_dt)}`));
+        row.appendChild(right);
+        schedPanel.appendChild(row);
       }
     }
     wrap.appendChild(schedPanel);
+  }
+
+  function genMobileKey(prefix) {
+    const u = (typeof crypto !== "undefined" && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`;
+    return `${prefix}:${u}`;
+  }
+
+  async function createMobileChat(titleText) {
+    const sk = genMobileKey("mob");
+    const nowEp = Math.floor(Date.now() / 1000);
+    const row = {
+      user_id: mem.userId,
+      session_key: sk,
+      local_session_id: 0,
+      title: String(titleText || "New Chat").slice(0, 120),
+      created_at: nowEp,
+      updated_at: nowEp,
+    };
+    await sbFetch("/rest/v1/schoolhub_agent_sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify(row),
+    });
+    mem.agentSessions = [row, ...mem.agentSessions];
+    mem.selectedSessionKey = sk;
+    return row;
+  }
+
+  async function sendMobileAgentPrompt(rawText) {
+    const cleanTxt = String(rawText || "").trim();
+    if (!cleanTxt) return;
+    await withBusy("mobAgent", async () => {
+      if (!mem.selectedSessionKey) {
+        await createMobileChat(cleanTxt.slice(0, 64));
+      }
+      const sk = mem.selectedSessionKey;
+      const nowEp = Math.floor(Date.now() / 1000);
+      const mk = genMobileKey("mob");
+      const msgRow = {
+        user_id: mem.userId,
+        message_key: mk,
+        session_key: sk,
+        role: "user",
+        content_md: cleanTxt,
+        tool_calls_json: [],
+        model_used: "",
+        status: "pending",
+        error_text: "",
+        created_at: nowEp,
+      };
+      await sbFetch("/rest/v1/schoolhub_agent_messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+        body: JSON.stringify(msgRow),
+      });
+      mem.agentMessages = [...mem.agentMessages, msgRow];
+      mem.agentDraft = "";
+
+      const sess = mem.agentSessions.find((s) => s.session_key === sk);
+      if (sess && (!sess.title || sess.title === "New Chat")) {
+        const autoT = cleanTxt.replace(/\s+/g, " ").slice(0, 70);
+        sess.title = autoT;
+        sess.updated_at = nowEp;
+        await sbFetch(`/rest/v1/schoolhub_agent_sessions?user_id=eq.${encodeURIComponent(mem.userId)}&session_key=eq.${encodeURIComponent(sk)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+          body: JSON.stringify({ title: autoT, updated_at: nowEp }),
+        }).catch(() => {});
+      }
+      ensureAgentPoll();
+    }).catch((e) => showToast(e.message, "error"));
+  }
+
+  function inferMobileJumpTab(calls) {
+    const names = (calls || []).map((t) => String((t && t.name) || ""));
+    if (names.some((n) => n.includes("homework") || n.includes("study_guide") || n.includes("textbook"))) {
+      return { tab: "homework", label: "Open Homework" };
+    }
+    if (names.some((n) => n.includes("scan"))) return { tab: "scans", label: "Open Scans" };
+    if (names.some((n) => n.includes("quiz"))) return { tab: "quizzes", label: "Open Quizzes" };
+    if (names.some((n) => n.includes("schedule") || n.includes("ecoledirecte"))) return { tab: "calendar", label: "Open Calendar" };
+    return null;
+  }
+
+  function renderAgentTab(wrap) {
+    const topPanel = el("section", "panel stack-sm");
+    const topRow = el("div", "row-between");
+    const tBox = el("div", "stack-xs");
+    tBox.appendChild(el("h2", "panel-title", "AI Agent (All Hub Tools)"));
+    tBox.appendChild(el("span", "small-text muted", "Runs via your home Linux School Hub with your Gemini key & model"));
+    topRow.appendChild(tBox);
+
+    const headBtns = el("div", "row-wrap");
+    const newBtn = el("button", "btn primary small", "+ New Chat");
+    newBtn.type = "button";
+    newBtn.addEventListener("click", () => withBusy("mobNewChat", () => createMobileChat("New Chat")).catch((e) => showToast(e.message, "error")));
+    headBtns.appendChild(newBtn);
+
+    if (mem.selectedSessionKey) {
+      const delBtn = el("button", "btn ghost small", "Delete");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", () => withBusy("mobDelChat", async () => {
+        const sk = mem.selectedSessionKey;
+        await sbFetch(`/rest/v1/schoolhub_agent_messages?user_id=eq.${encodeURIComponent(mem.userId)}&session_key=eq.${encodeURIComponent(sk)}`, { method: "DELETE" });
+        await sbFetch(`/rest/v1/schoolhub_agent_sessions?user_id=eq.${encodeURIComponent(mem.userId)}&session_key=eq.${encodeURIComponent(sk)}`, { method: "DELETE" });
+        mem.agentSessions = mem.agentSessions.filter((s) => s.session_key !== sk);
+        mem.agentMessages = mem.agentMessages.filter((m) => m.session_key !== sk);
+        mem.selectedSessionKey = mem.agentSessions.length ? mem.agentSessions[0].session_key : "";
+      }).catch((e) => showToast(e.message, "error")));
+      headBtns.appendChild(delBtn);
+    }
+    topRow.appendChild(headBtns);
+    topPanel.appendChild(topRow);
+
+    if (mem.agentSessions.length) {
+      const sel = el("select");
+      for (const s of mem.agentSessions) {
+        const opt = el("option", null, s.title || "Chat");
+        opt.value = s.session_key;
+        if (s.session_key === mem.selectedSessionKey) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener("change", () => {
+        mem.selectedSessionKey = sel.value;
+        render();
+      });
+      topPanel.appendChild(sel);
+    }
+    wrap.appendChild(topPanel);
+
+    const chatPanel = el("section", "panel stack-md");
+    const msgs = mem.agentMessages.filter((m) => m.session_key === mem.selectedSessionKey);
+    const hasPending = msgs.some((m) => m.status === "pending" || m.status === "processing");
+    if (hasPending) ensureAgentPoll();
+
+    const thread = el("div", "agent-thread");
+    if (!msgs.length) {
+      thread.appendChild(el("p", "muted", "Ask the AI Agent to sync EcoleDirecte/Supabase, solve homework, build study guides, generate quizzes, turn on your printer plug, or start/stop scanning."));
+      const starters = el("div", "stack-xs");
+      for (const sPrompt of [
+        "Sync everything (EcoleDirecte, Gemini Notebook, Supabase)",
+        "Show my upcoming tests and build study guides for them",
+        "Check pending homework and complete exercises",
+        "Turn printer smart plug ON and check Canon scanner",
+        "Start scanning papers or stop scanning",
+      ]) {
+        const sb = el("button", "agent-starter-btn", sPrompt);
+        sb.type = "button";
+        sb.disabled = !!mem.busy.mobAgent;
+        sb.addEventListener("click", () => sendMobileAgentPrompt(sPrompt));
+        starters.appendChild(sb);
+      }
+      thread.appendChild(starters);
+    } else {
+      for (const m of msgs) {
+        const row = el("div", "agent-msg " + (m.role === "user" ? "user" : "assistant"));
+        if (m.role === "user") {
+          const b = el("div", "agent-user-bubble");
+          b.style.whiteSpace = "pre-wrap";
+          b.textContent = m.content_md || "";
+          row.appendChild(b);
+        } else {
+          const card = el("div", "agent-assistant-card stack-sm");
+          const calls = Array.isArray(m.tool_calls_json) ? m.tool_calls_json : [];
+          if (calls.length) {
+            const det = el("details", "agent-trace");
+            const sum = el("summary", "small-text");
+            sum.appendChild(el("strong", null, `Executed ${calls.length} tool${calls.length > 1 ? "s" : ""}: `));
+            sum.appendChild(document.createTextNode(calls.map((c) => c.name).slice(0, 3).join(", ")));
+            det.appendChild(sum);
+            for (const tc of calls) {
+              const tr = el("div", "agent-trace-row small-text");
+              const tl = el("div", "row-wrap");
+              tl.appendChild(el("span", "badge " + (tc.ok ? "ok" : "error"), tc.ok ? "OK" : "ERR"));
+              tl.appendChild(el("strong", null, tc.name));
+              if (tc.summary) tl.appendChild(el("span", "muted", tc.summary));
+              tr.appendChild(tl);
+              tr.appendChild(el("span", "tabular muted", `${tc.duration_ms ?? 0}ms`));
+              det.appendChild(tr);
+            }
+            card.appendChild(det);
+          }
+
+          const body = el("div", "prose");
+          renderMarkdown(body, m.content_md || "");
+          card.appendChild(body);
+
+          const jump = inferMobileJumpTab(calls);
+          if (jump) {
+            const jr = el("div", "row-wrap");
+            const jb = el("button", "btn secondary small", jump.label);
+            jb.type = "button";
+            jb.addEventListener("click", () => { mem.activeTab = jump.tab; render(); });
+            jr.appendChild(jb);
+            card.appendChild(jr);
+          }
+          row.appendChild(card);
+        }
+        thread.appendChild(row);
+      }
+
+      if (hasPending) {
+        const pRow = el("div", "agent-msg assistant");
+        const pCard = el("div", "agent-assistant-card agent-pending-box");
+        pCard.appendChild(el("span", "agent-spinner"));
+        pCard.appendChild(el("span", "small-text muted", "Waiting for Linux School Hub to run Gemini & tools..."));
+        pRow.appendChild(pCard);
+        thread.appendChild(pRow);
+      }
+    }
+    chatPanel.appendChild(thread);
+
+    const comp = el("form", "stack-sm");
+    const ta = el("textarea");
+    ta.rows = 2;
+    ta.value = mem.agentDraft || "";
+    ta.placeholder = "Tell School Hub Agent what to do...";
+    ta.addEventListener("input", () => { mem.agentDraft = ta.value; });
+    ta.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        if (ta.value.trim()) sendMobileAgentPrompt(ta.value);
+      }
+    });
+    comp.appendChild(ta);
+
+    const cRow = el("div", "row-between");
+    const qChips = el("div", "row-wrap");
+    for (const [lbl, txt] of [
+      ["Sync All", "Sync everything now."],
+      ["Start Scan", "Start scanning papers now."],
+      ["Stop Scan", "Stop scanning immediately."],
+    ]) {
+      const qb = el("button", "chip", lbl);
+      qb.type = "button";
+      qb.addEventListener("click", () => sendMobileAgentPrompt(txt));
+      qChips.appendChild(qb);
+    }
+    const sendBtn = el("button", "btn primary small");
+    sendBtn.type = "submit";
+    sendBtn.disabled = !!mem.busy.mobAgent;
+    sendBtn.appendChild(svgIcon("send", 14));
+    sendBtn.appendChild(el("span", null, mem.busy.mobAgent ? "Sending..." : "Send"));
+    cRow.append(qChips, sendBtn);
+    comp.appendChild(cRow);
+
+    comp.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (ta.value.trim()) sendMobileAgentPrompt(ta.value);
+    });
+    chatPanel.appendChild(comp);
+    wrap.appendChild(chatPanel);
+
+    requestAnimationFrame(() => {
+      thread.scrollTop = thread.scrollHeight;
+    });
+  }
+
+  // --- Google Calendar View on Mobile ---
+
+  function normSubjectKey(s) {
+    return String(s || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, " ")
+      .trim();
+  }
+
+  function parseHmToMins(dtOrHm) {
+    const raw = String(dtOrHm || "");
+    const hm = raw.includes(" ") ? raw.split(" ")[1] : (raw.includes("T") ? raw.split("T")[1] : raw);
+    const pts = hm.slice(0, 5).split(":");
+    if (pts.length !== 2) return 0;
+    return Number(pts[0]) * 60 + Number(pts[1]);
+  }
+
+  function addDaysIso(isoDate, deltaDays) {
+    const d = new Date(isoDate + "T12:00:00");
+    d.setDate(d.getDate() + deltaDays);
+    return d.toLocaleDateString("sv-SE");
+  }
+
+  function getMondayIso(isoDate) {
+    const d = new Date(isoDate + "T12:00:00");
+    const day = d.getDay();
+    const diff = day === 0 ? -6 : 1 - day;
+    d.setDate(d.getDate() + diff);
+    return d.toLocaleDateString("sv-SE");
+  }
+
+  function subjectToneIndex(subj) {
+    const k = normSubjectKey(subj);
+    let h = 0;
+    for (let i = 0; i < k.length; i++) h = (h * 31 + k.charCodeAt(i)) >>> 0;
+    return h % 8;
+  }
+
+  function layoutDayEvents(dayEvents) {
+    const sorted = [...dayEvents].sort((a, b) => a._startMin - b._startMin || a._endMin - b._endMin);
+    const colEnds = [];
+    const placed = [];
+    for (const ev of sorted) {
+      let col = colEnds.findIndex((endM) => endM <= ev._startMin);
+      if (col === -1) { col = colEnds.length; colEnds.push(ev._endMin); }
+      else { colEnds[col] = ev._endMin; }
+      placed.push(Object.assign({}, ev, { _col: col }));
+    }
+    for (const item of placed) {
+      let maxCol = item._col;
+      for (const other of placed) {
+        if (other._startMin < item._endMin && other._endMin > item._startMin && other._col > maxCol) maxCol = other._col;
+      }
+      item._colsTotal = maxCol + 1;
+    }
+    return placed;
+  }
+
+  function renderCalendarTab(wrap) {
+    const tStr = todayIso();
+    if (!mem.calAnchorDate) mem.calAnchorDate = tStr;
+    const mode = mem.calViewMode || "3day";
+    let startDate = mem.calAnchorDate;
+    let numCols = 3;
+    if (mode === "week") { startDate = getMondayIso(mem.calAnchorDate); numCols = 7; }
+    else if (mode === "day") { numCols = 1; }
+    const colDates = [];
+    for (let i = 0; i < numCols; i++) colDates.push(addDaysIso(startDate, i));
+
+    const bar = el("section", "panel stack-sm");
+    const rowTop = el("div", "row-between");
+    const navBtns = el("div", "row-wrap");
+    const tdBtn = el("button", "btn secondary small", "Today");
+    tdBtn.type = "button";
+    tdBtn.addEventListener("click", () => { mem.calAnchorDate = tStr; render(); });
+    const prevBtn = el("button", "btn ghost small");
+    prevBtn.type = "button";
+    prevBtn.ariaLabel = "Previous";
+    prevBtn.appendChild(svgIcon("chevLeft", 15));
+    prevBtn.addEventListener("click", () => {
+      mem.calAnchorDate = addDaysIso(mem.calAnchorDate, mode === "week" ? -7 : (mode === "3day" ? -3 : -1));
+      render();
+    });
+    const nextBtn = el("button", "btn ghost small");
+    nextBtn.type = "button";
+    nextBtn.ariaLabel = "Next";
+    nextBtn.appendChild(svgIcon("chevRight", 15));
+    nextBtn.addEventListener("click", () => {
+      mem.calAnchorDate = addDaysIso(mem.calAnchorDate, mode === "week" ? 7 : (mode === "3day" ? 3 : 1));
+      render();
+    });
+    navBtns.append(tdBtn, prevBtn, nextBtn);
+    rowTop.appendChild(navBtns);
+
+    const seg = el("div", "segmented");
+    for (const [vid, vlbl] of [["day", "Day"], ["3day", "3D"], ["week", "Week"]]) {
+      const b = el("button", "seg-btn" + (mode === vid ? " active" : ""), vlbl);
+      b.type = "button";
+      b.addEventListener("click", () => { mem.calViewMode = vid; render(); });
+      seg.appendChild(b);
+    }
+    rowTop.appendChild(seg);
+    bar.appendChild(rowTop);
+
+    const d0 = new Date(colDates[0] + "T12:00:00");
+    const d1 = new Date(colDates[colDates.length - 1] + "T12:00:00");
+    const rangeTxt = numCols === 1
+      ? d0.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })
+      : `${d0.toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${d1.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
+    const infoRow = el("div", "row-between");
+    infoRow.appendChild(el("h2", "panel-title", rangeTxt));
+    const leg = el("div", "row-wrap");
+    for (const [cls, ic, txt] of [["hw", "doc", "HW"], ["done", "check", "Done"], ["test", "alert", "Test"]]) {
+      const c = el("span", `gcal-chip ${cls}`);
+      c.append(svgIcon(ic, 11), el("span", null, txt));
+      leg.appendChild(c);
+    }
+    infoRow.appendChild(leg);
+    bar.appendChild(infoRow);
+    wrap.appendChild(bar);
+
+    if (mem.calDetail) {
+      const det = mem.calDetail;
+      const dPanel = el("section", "panel stack-sm");
+      const dh = el("div", "row-between");
+      const dl = el("div", "stack-xs");
+      dl.appendChild(el("h2", "panel-title", det.title || "Class"));
+      if (det.subtitle) dl.appendChild(el("span", "small-text muted", det.subtitle));
+      dh.appendChild(dl);
+      const clBtn = el("button", "btn ghost small", "Close");
+      clBtn.type = "button";
+      clBtn.addEventListener("click", () => { mem.calDetail = null; render(); });
+      dh.appendChild(clBtn);
+      dPanel.appendChild(dh);
+
+      const hws = det.homeworks || [];
+      if (!hws.length) {
+        dPanel.appendChild(el("p", "small-text muted", "No homework or tests attached to this class date."));
+      } else {
+        for (const hw of hws) {
+          const card = el("div", "item-box stack-sm");
+          const top = el("div", "row-between");
+          const badges = el("div", "row-wrap");
+          badges.appendChild(el("strong", null, `${hw.subject} (${hw.due_date})`));
+          if (hw.is_test) badges.appendChild(el("span", "badge warn", "Test"));
+          if (hw.written_on_paper) badges.appendChild(el("span", "badge ok", "Written"));
+          top.appendChild(badges);
+
+          const btns = el("div", "row-wrap");
+          const wrBtn = el("button", "btn " + (hw.written_on_paper ? "secondary" : "ok") + " small", hw.written_on_paper ? "Unmark" : "Mark Written");
+          wrBtn.type = "button";
+          wrBtn.addEventListener("click", () => withBusy("calMark", async () => {
+            const nv = !hw.written_on_paper;
+            await sbFetch(`/rest/v1/schoolhub_homework?user_id=eq.${encodeURIComponent(mem.userId)}&ed_devoir_id=eq.${encodeURIComponent(hw.ed_devoir_id)}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+              body: JSON.stringify({ written_on_paper: nv, updated_at: new Date().toISOString() }),
+            });
+            hw.written_on_paper = nv;
+          }).catch((e) => showToast(e.message, "error")));
+          const openBtn = el("button", "btn primary small", "Open Full Sheet");
+          openBtn.type = "button";
+          openBtn.addEventListener("click", () => {
+            mem.selectedHwId = hw.ed_devoir_id;
+            mem.hwFilter = "all";
+            mem.activeTab = "homework";
+            render();
+          });
+          btns.append(wrBtn, openBtn);
+          top.appendChild(btns);
+          card.appendChild(top);
+
+          const pTxt = el("div", "small-text");
+          pTxt.style.whiteSpace = "pre-wrap";
+          pTxt.textContent = hw.content_text || "(No instructions)";
+          card.appendChild(pTxt);
+
+          if (hw.study_guide_md) {
+            const gd = el("details", "item-box");
+            gd.open = !!hw.is_test;
+            gd.appendChild(el("summary", "small-text", "Study Guide"));
+            const gp = el("div", "prose small-text");
+            renderMarkdown(gp, hw.study_guide_md);
+            gd.appendChild(gp);
+            card.appendChild(gd);
+          }
+          if (hw.ai_solution_md) {
+            const sd = el("details", "item-box");
+            sd.appendChild(el("summary", "small-text", "AI Answer Sheet"));
+            const sp = el("div", "prose small-text");
+            renderMarkdown(sp, hw.ai_solution_md);
+            sd.appendChild(sp);
+            card.appendChild(sd);
+          }
+          dPanel.appendChild(card);
+        }
+      }
+      wrap.appendChild(dPanel);
+    }
+
+    const hwByDate = {};
+    for (const hw of mem.homework) {
+      if (!hw.due_date) continue;
+      if (!hwByDate[hw.due_date]) hwByDate[hw.due_date] = [];
+      hwByDate[hw.due_date].push(hw);
+    }
+
+    let minHour = 7;
+    let maxHour = 19;
+    const timedByDate = {};
+    const allDayByDate = {};
+    for (const dStr of colDates) { timedByDate[dStr] = []; allDayByDate[dStr] = []; }
+    for (const ev of mem.schedule) {
+      const dStr = ev.date_str;
+      if (!timedByDate[dStr]) continue;
+      const sc = String(ev.subject || "").trim();
+      if (!sc) continue;
+      if (String(ev.start_dt || "").endsWith("00:00") && String(ev.end_dt || "").endsWith("23:59")) {
+        allDayByDate[dStr].push(ev);
+        continue;
+      }
+      const sm = parseHmToMins(ev.start_dt);
+      const em = Math.max(sm + 25, parseHmToMins(ev.end_dt));
+      if (Math.floor(sm / 60) < minHour) minHour = Math.max(0, Math.floor(sm / 60));
+      if (Math.ceil(em / 60) > maxHour) maxHour = Math.min(24, Math.ceil(em / 60));
+      timedByDate[dStr].push(Object.assign({}, ev, { _startMin: sm, _endMin: em }));
+    }
+
+    const dayStartMin = minHour * 60;
+    const HOUR_PX = 52;
+    const gridHeight = Math.max(8, maxHour - minHour) * HOUR_PX;
+
+    const matchedIdsByDate = {};
+    const eventHwMap = new WeakMap();
+    for (const dStr of colDates) {
+      const mSet = new Set();
+      matchedIdsByDate[dStr] = mSet;
+      const dHws = hwByDate[dStr] || [];
+      const claimed = new Set();
+      for (const ev of timedByDate[dStr]) {
+        const nk = normSubjectKey(ev.subject);
+        if (!nk || claimed.has(nk)) continue;
+        const hits = dHws.filter((h) => normSubjectKey(h.subject) === nk);
+        if (hits.length) {
+          claimed.add(nk);
+          eventHwMap.set(ev, hits);
+          for (const h of hits) mSet.add(h.ed_devoir_id);
+        }
+      }
+    }
+
+    const calPanel = el("section", "panel gcal-surface");
+    const scroller = el("div", "gcal-scroll");
+    const board = el("div", "gcal-board");
+    board.style.setProperty("--gcal-cols", String(numCols));
+
+    const hdrRow = el("div", "gcal-header-row");
+    hdrRow.appendChild(el("div", "gcal-axis-corner", ""));
+    for (const dStr of colDates) {
+      const dObj = new Date(dStr + "T12:00:00");
+      const hc = el("div", "gcal-day-hdr" + (dStr === tStr ? " is-today" : ""));
+      hc.appendChild(el("span", "gcal-day-name", dObj.toLocaleDateString(undefined, { weekday: "short" })));
+      hc.appendChild(el("span", "gcal-day-num tabular", String(dObj.getDate())));
+      hdrRow.appendChild(hc);
+    }
+    board.appendChild(hdrRow);
+
+    const hasAd = colDates.some((d) => allDayByDate[d].length > 0 || (hwByDate[d] || []).some((h) => !matchedIdsByDate[d].has(h.ed_devoir_id)));
+    if (hasAd) {
+      const adRow = el("div", "gcal-allday-row");
+      adRow.appendChild(el("div", "gcal-axis-label", "Due"));
+      for (const dStr of colDates) {
+        const ac = el("div", "gcal-allday-cell");
+        for (const ad of allDayByDate[dStr]) ac.appendChild(el("span", "gcal-allday-pill", ad.subject));
+        for (const hw of (hwByDate[dStr] || [])) {
+          if (matchedIdsByDate[dStr].has(hw.ed_devoir_id)) continue;
+          const cls = hw.is_test ? "test" : (hw.written_on_paper ? "done" : "hw");
+          const p = el("button", `gcal-chip ${cls} clickable`);
+          p.type = "button";
+          p.append(svgIcon(hw.is_test ? "alert" : (hw.written_on_paper ? "check" : "doc"), 11), el("span", null, hw.subject));
+          p.addEventListener("click", () => {
+            mem.calDetail = { title: `${hw.subject} (${hw.due_date})`, subtitle: hw.is_test ? "Test" : "Homework", homeworks: [hw] };
+            render();
+          });
+          ac.appendChild(p);
+        }
+        adRow.appendChild(ac);
+      }
+      board.appendChild(adRow);
+    }
+
+    const bodyRow = el("div", "gcal-body-row");
+    const axis = el("div", "gcal-time-axis");
+    axis.style.height = gridHeight + "px";
+    for (let hr = minHour; hr < maxHour; hr++) {
+      const tk = el("div", "gcal-time-tick tabular", `${String(hr).padStart(2, "0")}:00`);
+      tk.style.height = HOUR_PX + "px";
+      axis.appendChild(tk);
+    }
+    bodyRow.appendChild(axis);
+
+    const nowD = new Date();
+    const nowMin = nowD.getHours() * 60 + nowD.getMinutes();
+
+    for (const dStr of colDates) {
+      const col = el("div", "gcal-day-col" + (dStr === tStr ? " is-today" : ""));
+      col.style.height = gridHeight + "px";
+      for (let hr = minHour; hr < maxHour; hr++) {
+        const sl = el("div", "gcal-hour-slot");
+        sl.style.height = HOUR_PX + "px";
+        col.appendChild(sl);
+      }
+      if (dStr === tStr && nowMin >= dayStartMin && nowMin <= maxHour * 60) {
+        const nl = el("div", "gcal-now-line");
+        nl.style.top = (((nowMin - dayStartMin) / 60) * HOUR_PX) + "px";
+        nl.appendChild(el("span", "gcal-now-dot"));
+        col.appendChild(nl);
+      }
+      const placed = layoutDayEvents(timedByDate[dStr]);
+      for (const ev of placed) {
+        const topPx = ((ev._startMin - dayStartMin) / 60) * HOUR_PX;
+        const heightPx = Math.max(26, ((ev._endMin - ev._startMin) / 60) * HOUR_PX - 2);
+        const pctW = 100 / ev._colsTotal;
+        const card = el("div", `gcal-event tone-${subjectToneIndex(ev.subject)}` + (ev.is_cancelled ? " is-cancelled" : ""));
+        card.style.top = topPx + "px";
+        card.style.height = heightPx + "px";
+        card.style.left = `calc(${ev._col * pctW}% + 2px)`;
+        card.style.width = `calc(${pctW}% - 4px)`;
+
+        const origRef = timedByDate[dStr].find((x) => x.event_key === ev.event_key);
+        const hits = (origRef && eventHwMap.get(origRef)) || [];
+        const timeStr = `${formatTime(ev.start_dt)}–${formatTime(ev.end_dt)}`;
+
+        const topL = el("div", "gcal-ev-top");
+        topL.appendChild(el("span", "gcal-ev-title", ev.subject));
+        if (heightPx >= 42) topL.appendChild(el("span", "gcal-ev-time tabular", formatTime(ev.start_dt)));
+        card.appendChild(topL);
+
+        if (heightPx >= 40) {
+          const rm = String(ev.room || "").replace(/^LYC-SALLE-/i, "");
+          const sub = [rm, ev.is_cancelled ? "CANCELLED" : ""].filter(Boolean).join(" · ");
+          if (sub) card.appendChild(el("div", "gcal-ev-sub", sub));
+        }
+
+        if (hits.length) {
+          const bRow = el("div", "gcal-ev-badges");
+          const tests = hits.filter((h) => h.is_test);
+          const regs = hits.filter((h) => !h.is_test);
+          if (tests.length) {
+            const tb = el("button", "gcal-chip test clickable");
+            tb.type = "button";
+            tb.append(svgIcon("alert", 11), el("span", null, "Test"));
+            tb.addEventListener("click", (e) => {
+              e.stopPropagation();
+              mem.calDetail = { title: `${ev.subject} — Test (${dStr})`, subtitle: timeStr, homeworks: tests };
+              render();
+            });
+            bRow.appendChild(tb);
+          }
+          if (regs.length) {
+            const doneAll = regs.every((h) => h.written_on_paper);
+            const hb = el("button", `gcal-chip ${doneAll ? "done" : "hw"} clickable`);
+            hb.type = "button";
+            hb.append(svgIcon(doneAll ? "check" : "doc", 11), el("span", null, regs.length > 1 ? `${regs.length} HW` : "HW"));
+            hb.addEventListener("click", (e) => {
+              e.stopPropagation();
+              mem.calDetail = { title: `${ev.subject} — Homework (${dStr})`, subtitle: timeStr, homeworks: regs };
+              render();
+            });
+            bRow.appendChild(hb);
+          }
+          card.appendChild(bRow);
+        }
+
+        card.addEventListener("click", () => {
+          mem.calDetail = {
+            title: `${ev.subject} (${dStr})`,
+            subtitle: [timeStr, ev.room ? "Room " + ev.room : "", ev.teacher, ev.is_cancelled ? "CANCELLED" : ""].filter(Boolean).join(" · "),
+            homeworks: hits,
+          };
+          render();
+        });
+        col.appendChild(card);
+      }
+      bodyRow.appendChild(col);
+    }
+    board.appendChild(bodyRow);
+    scroller.appendChild(board);
+    calPanel.appendChild(scroller);
+    wrap.appendChild(calPanel);
   }
 
   function renderHomeworkTab(wrap) {
@@ -1167,13 +1885,15 @@
     nav.ariaLabel = "Primary";
     for (const [id, lbl, ic] of [
       ["today", "Today", "today"],
+      ["agent", "Agent", "bot"],
+      ["calendar", "Calendar", "today"],
       ["homework", "Homework", "homework"],
       ["scans", "Scans", "scans"],
       ["quizzes", "Quizzes", "quizzes"],
     ]) {
       const b = el("button", "nav-btn" + (mem.activeTab === id ? " active" : ""));
       b.type = "button";
-      b.append(svgIcon(ic, 20), el("span", null, lbl));
+      b.append(svgIcon(ic, 19), el("span", null, lbl));
       b.addEventListener("click", () => { mem.activeTab = id; render(); });
       nav.appendChild(b);
     }
@@ -1186,6 +1906,10 @@
       mainWrap.appendChild(loadingP);
     } else if (mem.activeTab === "today") {
       renderTodayTab(mainWrap);
+    } else if (mem.activeTab === "agent") {
+      renderAgentTab(mainWrap);
+    } else if (mem.activeTab === "calendar") {
+      renderCalendarTab(mainWrap);
     } else if (mem.activeTab === "homework") {
       renderHomeworkTab(mainWrap);
     } else if (mem.activeTab === "scans") {
