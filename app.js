@@ -1319,14 +1319,18 @@
 
     const upcomingTests = mem.homework.filter((h) => h.is_test && h.due_date >= tStr);
     if (upcomingTests.length) {
-      const testPanel = el("section", "panel stack-sm");
-      testPanel.appendChild(el("h2", "panel-title", "Upcoming Tests & Contrôles"));
+      const testPanel = el("section", "panel panel-list");
+      const tpHead = el("div", "panel-list-head");
+      tpHead.appendChild(el("h2", "panel-title", "Upcoming Tests & Contrôles"));
+      tpHead.appendChild(el("span", "badge warn tabular", String(upcomingTests.length)));
+      testPanel.appendChild(tpHead);
+      const tList = el("div", "inset-list");
       for (const tst of upcomingTests.slice(0, 6)) {
-        const card = el("div", "item-box interactive stack-xs");
+        const card = el("div", "inset-row interactive");
         const top = el("div", "row-between");
-        top.appendChild(el("strong", null, tst.subject));
+        top.appendChild(el("span", `subject-pill tone-${subjectToneIndex(tst.subject)}`, tst.subject));
         const badges = el("div", "row-wrap");
-        if (tst.study_guide_md) badges.appendChild(el("span", "badge ok", "Study Guide Ready"));
+        if (tst.study_guide_md) badges.appendChild(el("span", "badge ok", "Study Guide"));
         badges.appendChild(el("span", "badge warn tabular", tst.due_date));
         top.appendChild(badges);
         card.appendChild(top);
@@ -1337,36 +1341,43 @@
           mem.activeTab = "homework";
           render();
         });
-        testPanel.appendChild(card);
+        tList.appendChild(card);
       }
+      testPanel.appendChild(tList);
       wrap.appendChild(testPanel);
     }
 
-    const schedPanel = el("section", "panel stack-sm");
-    const scHead = el("div", "row-between");
+    const schedPanel = el("section", "panel panel-list");
+    const scHead = el("div", "panel-list-head");
     scHead.appendChild(el("h2", "panel-title", "Today's Classes"));
-    const openCalBtn = el("button", "btn secondary small", "Open Google Calendar");
+    const openCalBtn = el("button", "btn secondary small", "Calendar");
     openCalBtn.type = "button";
     openCalBtn.addEventListener("click", () => { mem.activeTab = "calendar"; render(); });
     scHead.appendChild(openCalBtn);
     schedPanel.appendChild(scHead);
     const todayClasses = mem.schedule.filter((ev) => ev.date_str === tStr && String(ev.subject || "").trim());
     if (!todayClasses.length) {
-      schedPanel.appendChild(el("p", "muted", "No classes scheduled for today."));
+      const emptyBox = el("div", "inset-row");
+      emptyBox.appendChild(el("p", "muted small-text", "No classes scheduled for today."));
+      schedPanel.appendChild(emptyBox);
     } else {
+      const cList = el("div", "inset-list");
       for (const ev of todayClasses) {
-        const row = el("div", "item-box row-between");
+        const row = el("div", "inset-row");
+        const rWrap = el("div", "row-between");
         const left = el("div", "stack-xs");
-        left.appendChild(el("strong", null, ev.subject));
+        left.appendChild(el("span", `subject-pill tone-${subjectToneIndex(ev.subject)}`, ev.subject));
         const sub = [ev.room ? "Room " + ev.room : "", ev.teacher].filter(Boolean).join(" · ");
         if (sub) left.appendChild(el("span", "small-text muted", sub));
-        row.appendChild(left);
+        rWrap.appendChild(left);
         const right = el("div", "row-wrap");
         if (ev.is_cancelled) right.appendChild(el("span", "badge error", "Cancelled"));
-        right.appendChild(el("span", "tabular small-text", `${formatTime(ev.start_dt)} – ${formatTime(ev.end_dt)}`));
-        row.appendChild(right);
-        schedPanel.appendChild(row);
+        right.appendChild(el("span", "tabular small-text muted", `${formatTime(ev.start_dt)} – ${formatTime(ev.end_dt)}`));
+        rWrap.appendChild(right);
+        row.appendChild(rWrap);
+        cList.appendChild(row);
       }
+      schedPanel.appendChild(cList);
     }
     wrap.appendChild(schedPanel);
   }
@@ -2046,15 +2057,20 @@
     });
 
     const split = el("div", "split-view");
-    const listPanel = el("section", "panel stack-sm");
-    listPanel.appendChild(el("h2", "panel-title", `Homework (${filtered.length})`));
+    const listPanel = el("section", "panel panel-list");
+    const lHead = el("div", "panel-list-head");
+    lHead.appendChild(el("h2", "panel-title", `Homework (${filtered.length})`));
+    listPanel.appendChild(lHead);
     if (!filtered.length) {
-      listPanel.appendChild(el("p", "muted", "No homework items match this filter."));
+      const emptyR = el("div", "inset-row");
+      emptyR.appendChild(el("p", "muted small-text", "No homework items match this filter."));
+      listPanel.appendChild(emptyR);
     } else {
+      const list = el("div", "inset-list");
       for (const hw of filtered) {
-        const card = el("div", "item-box interactive stack-xs" + (hw.ed_devoir_id === mem.selectedHwId ? " selected" : ""));
+        const card = el("div", "inset-row interactive" + (hw.ed_devoir_id === mem.selectedHwId ? " selected" : ""));
         const top = el("div", "row-between");
-        top.appendChild(el("strong", null, hw.subject));
+        top.appendChild(el("span", `subject-pill tone-${subjectToneIndex(hw.subject)}`, hw.subject));
         const bRow = el("div", "row-wrap");
         if (hw.is_test) bRow.appendChild(el("span", "badge warn", "Test"));
         if (hw.study_guide_md) bRow.appendChild(el("span", "badge info", "Guide"));
@@ -2068,8 +2084,9 @@
           mem.selectedHwId = hw.ed_devoir_id;
           render();
         });
-        listPanel.appendChild(card);
+        list.appendChild(card);
       }
+      listPanel.appendChild(list);
     }
     split.appendChild(listPanel);
 
@@ -2211,24 +2228,30 @@
     });
 
     const split = el("div", "split-view");
-    const listPanel = el("section", "panel stack-sm");
-    listPanel.appendChild(el("h2", "panel-title", `Scanned PDFs (${filtered.length})`));
+    const listPanel = el("section", "panel panel-list");
+    const lHead = el("div", "panel-list-head");
+    lHead.appendChild(el("h2", "panel-title", `Scanned PDFs (${filtered.length})`));
+    listPanel.appendChild(lHead);
     if (!filtered.length) {
-      listPanel.appendChild(el("p", "muted", "No synced scans match this filter."));
+      const er = el("div", "inset-row");
+      er.appendChild(el("p", "muted small-text", "No synced scans match this filter."));
+      listPanel.appendChild(er);
     } else {
+      const list = el("div", "inset-list");
       for (const sc of filtered) {
-        const card = el("div", "item-box interactive stack-xs" + (sc.scan_id === mem.selectedScanId ? " selected" : ""));
+        const card = el("div", "inset-row interactive" + (sc.scan_id === mem.selectedScanId ? " selected" : ""));
         const top = el("div", "row-between");
         top.appendChild(el("strong", null, sc.title));
-        top.appendChild(el("span", "badge info", sc.subject || "Unsorted"));
+        top.appendChild(sc.subject ? el("span", `subject-pill tone-${subjectToneIndex(sc.subject)}`, sc.subject) : el("span", "badge neutral", "Unsorted"));
         card.appendChild(top);
         const subRow = el("div", "row-wrap small-text muted");
         subRow.appendChild(el("span", "tabular", `${sc.page_count} page(s)`));
         subRow.appendChild(el("span", null, formatEpochClock(sc.created_at)));
         card.appendChild(subRow);
         card.addEventListener("click", () => { mem.selectedScanId = sc.scan_id; render(); });
-        listPanel.appendChild(card);
+        list.appendChild(card);
       }
+      listPanel.appendChild(list);
     }
     split.appendChild(listPanel);
 
@@ -2492,7 +2515,7 @@
         const frontFace = el("div", "srs-card-face srs-card-front");
         const fTop = el("div", "row-between");
         const fTags = el("div", "row-wrap");
-        fTags.appendChild(el("span", "badge info", card.subject));
+        fTags.appendChild(el("span", `subject-pill tone-${subjectToneIndex(card.subject)}`, card.subject));
         if (item.examUrgent) fTags.appendChild(el("span", "badge warn", "Exam Focus"));
         fTags.appendChild(el("span", "badge neutral", card.card_type || "basic"));
         fTop.appendChild(fTags);
@@ -2503,7 +2526,7 @@
         renderMarkdown(fBody, card.front_md || "");
         frontFace.appendChild(fBody);
 
-        const fFoot = el("div", "row-between");
+        const fFoot = el("div", "row-between srs-card-foot");
         if (card.hint_md) {
           const hBtn = el("button", "btn ghost small", ss.hintOpen ? "Hide Hint" : "Show Hint");
           hBtn.type = "button";
@@ -2530,7 +2553,7 @@
         renderMarkdown(bBody, card.back_md || "");
         backFace.appendChild(bBody);
 
-        const bFoot = el("div", "row-between");
+        const bFoot = el("div", "row-between srs-card-foot");
         bFoot.appendChild(el("span", "small-text muted", item.deckTitle || ""));
         bFoot.appendChild(el("span", "small-text muted", "Tap card to view prompt"));
         backFace.appendChild(bFoot);
@@ -2827,7 +2850,10 @@
         const r1 = el("div", "row-between");
         const lft = el("div", "stack-xs");
         lft.appendChild(el("strong", null, dk.title));
-        lft.appendChild(el("span", "small-text muted", `${dk.subject}${dk.exam_date ? " · Test " + dk.exam_date : ""} · ${dk.total_cards} cards`));
+        const subTags = el("div", "row-wrap");
+        subTags.appendChild(el("span", `subject-pill tone-${subjectToneIndex(dk.subject)}`, dk.subject));
+        subTags.appendChild(el("span", "small-text muted tabular", `${dk.total_cards} cards${dk.exam_date ? " · Test " + dk.exam_date : ""}`));
+        lft.appendChild(subTags);
         r1.appendChild(lft);
         const badges = el("div", "row-wrap");
         if (dk.due_count) badges.appendChild(el("span", "badge warn tabular", `${dk.due_count} due`));
@@ -2862,26 +2888,35 @@
 
   function renderQuizzesTab(wrap) {
     const split = el("div", "split-view");
-    const listPanel = el("section", "panel stack-sm");
-    listPanel.appendChild(el("h2", "panel-title", `Practice Tests (${mem.quizzes.length})`));
+    const listPanel = el("section", "panel panel-list");
+    const lHead = el("div", "panel-list-head");
+    lHead.appendChild(el("h2", "panel-title", `Practice Tests (${mem.quizzes.length})`));
+    listPanel.appendChild(lHead);
     if (!mem.quizzes.length) {
-      listPanel.appendChild(el("p", "muted", "Generate practice tests on your home School Hub or via AI Agent and they will sync here automatically."));
+      const er = el("div", "inset-row");
+      er.appendChild(el("p", "muted small-text", "Generate practice tests on your home School Hub or via AI Agent and they will sync here automatically."));
+      listPanel.appendChild(er);
     } else {
+      const list = el("div", "inset-list");
       for (const qz of mem.quizzes) {
-        const card = el("div", "item-box interactive stack-xs" + (qz.local_quiz_id === mem.selectedQuizId ? " selected" : ""));
+        const card = el("div", "inset-row interactive" + (qz.local_quiz_id === mem.selectedQuizId ? " selected" : ""));
         const top = el("div", "row-between");
         top.appendChild(el("strong", null, qz.title));
         top.appendChild(el("span", "badge info tabular", `${qz.score_correct}/${qz.score_total || qz.question_count}`));
         card.appendChild(top);
-        card.appendChild(el("div", "small-text muted", `${qz.subject} · ${qz.difficulty}`));
+        const metaRow = el("div", "row-wrap");
+        metaRow.appendChild(el("span", `subject-pill tone-${subjectToneIndex(qz.subject)}`, qz.subject));
+        metaRow.appendChild(el("span", "small-text muted", qz.difficulty));
+        card.appendChild(metaRow);
         card.addEventListener("click", () => {
           mem.selectedQuizId = qz.local_quiz_id;
           mem.quizStepIdx = 0;
           mem.quizStartedMs = Date.now();
           render();
         });
-        listPanel.appendChild(card);
+        list.appendChild(card);
       }
+      listPanel.appendChild(list);
     }
     split.appendChild(listPanel);
 
@@ -3031,6 +3066,7 @@
 
     const nav = el("nav", "bottom-nav");
     nav.ariaLabel = "Primary";
+    const srsSnap = computeSrsStatsSnapshot("");
     for (const [id, lbl, ic] of [
       ["today", "Today", "today"],
       ["review", "Review", "layers"],
@@ -3043,12 +3079,15 @@
       const b = el("button", "nav-btn" + (mem.activeTab === id ? " active" : ""));
       b.type = "button";
       b.append(svgIcon(ic, 18), el("span", null, lbl));
+      if (id === "review" && srsSnap.dueNow > 0) {
+        b.appendChild(el("span", "nav-count tabular", srsSnap.dueNow > 99 ? "99+" : String(srsSnap.dueNow)));
+      }
       b.addEventListener("click", () => { mem.activeTab = id; render(); });
       nav.appendChild(b);
     }
     shell.appendChild(nav);
 
-    const mainWrap = el("main", "main-wrap");
+    const mainWrap = el("main", "main-wrap main-enter");
     if (mem.loading && !mem.meta && !mem.homework.length && !mem.scans.length) {
       const loadingP = el("section", "panel");
       loadingP.appendChild(el("p", "muted", "Loading your synced classes, flashcards, homework, quizzes, and scans..."));
