@@ -57,6 +57,8 @@
     reminders: [],
     pushSubs: [],
     pushEndpoint: "",
+    remShowDone: false,
+    editing: null,
   };
 
   function el(tag, className, text) {
@@ -1424,6 +1426,114 @@
     return d.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   }
 
+  // ---- reminder / event CRUD (shared by the editor UI and the live voice tools) ----
+  function toLocalInput(epochSec) {
+    const d = new Date(epochSec * 1000);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }
+  async function saveReminder(r, patch) {
+    const now = nowEpoch();
+    const body = Object.assign({}, patch, { updated_at: now });
+    if (patch.remind_at !== undefined) {
+      body.due_date = new Date(patch.remind_at * 1000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      if (patch.remind_at > now) { body.notified_at = 0; if (patch.completed === undefined) body.completed = false; }
+    }
+    await sbFetch(`/rest/v1/schoolhub_reminders?user_id=eq.${enc(mem.userId)}&reminder_key=eq.${enc(r.reminder_key)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify(body),
+    });
+    Object.assign(r, body);
+  }
+  async function deleteReminder(r) {
+    await sbFetch(`/rest/v1/schoolhub_reminders?user_id=eq.${enc(mem.userId)}&reminder_key=eq.${enc(r.reminder_key)}`, { method: "DELETE" });
+    mem.reminders = mem.reminders.filter((x) => x.reminder_key !== r.reminder_key);
+  }
+  async function createEvent(f) {
+    const now = nowEpoch();
+    const row = {
+      user_id: mem.userId, event_key: genMobileKey("ev").replace(/:/g, "_"), title: String(f.title).trim().slice(0, 200), subject: "",
+      date_str: f.date, start_hm: f.start_hm || "", end_hm: f.end_hm || "", all_day: !f.start_hm, location: f.location || "",
+      description: f.description || "", source_type: "manual", source_ref: "", dismissed: false, created_at: now, updated_at: now,
+    };
+    await sbFetch("/rest/v1/schoolhub_events", { method: "POST", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify(row) });
+    mem.events = [...mem.events, row];
+    return row;
+  }
+  async function saveEvent(e, patch) {
+    const body = Object.assign({}, patch, { updated_at: nowEpoch() });
+    if (patch.start_hm !== undefined) body.all_day = !patch.start_hm;
+    await sbFetch(`/rest/v1/schoolhub_events?user_id=eq.${enc(mem.userId)}&event_key=eq.${enc(e.event_key)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify(body),
+    });
+    Object.assign(e, body);
+  }
+  async function deleteEvent(e) {
+    await sbFetch(`/rest/v1/schoolhub_events?user_id=eq.${enc(mem.userId)}&event_key=eq.${enc(e.event_key)}`, { method: "DELETE" });
+    mem.events = mem.events.filter((x) => x.event_key !== e.event_key);
+  }
+
+  function field(labelTxt, input) {
+    const w = el("label", "stack-xs");
+    w.appendChild(el("span", "small-text muted", labelTxt));
+    w.appendChild(input);
+    return w;
+  }
+  function textInput(val, ph, type) {
+    const i = el("input");
+    i.type = type || "text";
+    i.value = val || "";
+    if (ph) i.placeholder = ph;
+    return i;
+  }
+  function actBtn(label, cls, fn) {
+    const b = el("button", "btn small " + cls, label);
+    b.type = "button";
+    b.addEventListener("click", () => Promise.resolve(fn()).then(() => { mem.editing = null; render(); }).catch((er) => showToast(er.message, "error")));
+    return b;
+  }
+
+  function renderEditor() {
+    const ed = mem.editing;
+    const box = el("div", "notice info stack-sm");
+    if (ed.kind === "reminder") {
+      const r = mem.reminders.find((x) => x.reminder_key === ed.key);
+      if (!r) { mem.editing = null; return box; }
+      const t = textInput(r.title, "Title");
+      const w = textInput(toLocalInput(r.remind_at), "", "datetime-local");
+      const n = textInput(r.description, "Notes (optional)");
+      box.append(el("h3", "panel-title", "Edit reminder"), field("Title", t), field("When", w), field("Notes", n));
+      const row = el("div", "row-wrap");
+      row.append(
+        actBtn("Save", "primary", () => saveReminder(r, { title: t.value.trim() || r.title, description: n.value.trim(), remind_at: Math.floor(new Date(w.value).getTime() / 1000) || r.remind_at })),
+        actBtn(r.completed ? "Reopen" : "Done", "secondary", () => saveReminder(r, { completed: !r.completed })),
+        actBtn("+1 hour", "ghost", () => saveReminder(r, { remind_at: Math.max(nowEpoch(), r.remind_at) + 3600 })),
+        actBtn("Tomorrow 7:30", "ghost", () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(7, 30, 0, 0); return saveReminder(r, { remind_at: Math.floor(d.getTime() / 1000) }); }),
+        actBtn("Delete", "ghost", () => deleteReminder(r)),
+        actBtn("Cancel", "ghost", () => {}),
+      );
+      box.appendChild(row);
+    } else {
+      const e = ed.key ? mem.events.find((x) => x.event_key === ed.key) : null;
+      const t = textInput(e ? e.title : "", "Title");
+      const d = textInput(e ? e.date_str : todayIso(), "", "date");
+      const s1 = textInput(e ? e.start_hm : "", "", "time");
+      const s2 = textInput(e ? e.end_hm : "", "", "time");
+      const loc = textInput(e ? e.location : "", "Location (optional)");
+      const nt = textInput(e ? e.description : "", "Notes (optional)");
+      box.append(el("h3", "panel-title", e ? "Edit event" : "New event"), field("Title", t), field("Date", d), field("Start", s1), field("End", s2), field("Location", loc), field("Notes", nt));
+      const row = el("div", "row-wrap");
+      const vals = () => ({ title: t.value.trim(), date_str: d.value, start_hm: s1.value, end_hm: s2.value, location: loc.value.trim(), description: nt.value.trim() });
+      row.append(actBtn("Save", "primary", () => {
+        const v = vals();
+        if (!v.title || !v.date_str) throw new Error("Title and date are required.");
+        return e ? saveEvent(e, v) : createEvent({ title: v.title, date: v.date_str, start_hm: v.start_hm, end_hm: v.end_hm, location: v.location, description: v.description });
+      }));
+      if (e) row.appendChild(actBtn("Delete", "ghost", () => deleteEvent(e)));
+      row.appendChild(actBtn("Cancel", "ghost", () => {}));
+      box.appendChild(row);
+    }
+    return box;
+  }
+
   function renderSmartPanels(wrap) {
     // --- Notifications
     const mine = mySub();
@@ -1465,31 +1575,40 @@
     }
     wrap.appendChild(nPanel);
 
-    // --- Reminders
-    const pending = (mem.reminders || []).filter((r) => !r.completed && r.source_ref !== "test").sort((a, b) => a.remind_at - b.remind_at);
+    // --- Reminders (tap a row to edit)
+    const all = (mem.reminders || []).filter((r) => r.source_ref !== "test");
+    const doneN = all.filter((r) => r.completed).length;
+    const shown = all.filter((r) => mem.remShowDone || !r.completed).sort((a, b) => a.remind_at - b.remind_at);
     const rPanel = el("section", "panel stack-sm");
     rPanel.id = "reminders";
     const rHead = el("div", "row-between");
     rHead.appendChild(el("h2", "panel-title", "Reminders"));
-    rHead.appendChild(el("span", "small-text muted tabular", pending.length ? `${pending.length} open` : "Nothing pending"));
-    rPanel.appendChild(rHead);
-    if (!pending.length) {
-      rPanel.appendChild(el("p", "small-text muted", "Reminders appear automatically from your lessons (things to bring or prepare) and school messages."));
+    const rBtns = el("div", "row-wrap");
+    if (doneN) {
+      const sd = el("button", "btn ghost small", mem.remShowDone ? "Hide done" : `Show done (${doneN})`);
+      sd.type = "button";
+      sd.addEventListener("click", () => { mem.remShowDone = !mem.remShowDone; render(); });
+      rBtns.appendChild(sd);
     }
-    for (const r of pending.slice(0, 8)) {
+    rHead.appendChild(rBtns);
+    rPanel.appendChild(rHead);
+    if (mem.editing && mem.editing.kind === "reminder") rPanel.appendChild(renderEditor());
+    if (!shown.length) rPanel.appendChild(el("p", "small-text muted", "Reminders appear automatically from your lessons and school messages. You can also add your own below or just ask the voice agent."));
+    for (const r of shown.slice(0, mem.remShowDone ? 40 : 10)) {
       const row = el("div", "smart-row");
-      const chk = el("button", "smart-check", "");
+      const chk = el("button", "smart-check" + (r.completed ? " is-done" : ""), "");
       chk.type = "button";
-      chk.title = "Mark done";
+      chk.title = r.completed ? "Reopen" : "Mark done";
       chk.appendChild(svgIcon("check", 14));
-      chk.addEventListener("click", () => completeReminder(r).then(() => render()).catch((e) => showToast(e.message, "error")));
-      const body = el("div", "stack-xs smart-body");
-      body.appendChild(el("span", "smart-title", r.title));
+      chk.addEventListener("click", () => saveReminder(r, { completed: !r.completed }).then(() => render()).catch((e) => showToast(e.message, "error")));
+      const body = el("div", "stack-xs smart-body clickable");
+      body.appendChild(el("span", "smart-title" + (r.completed ? " struck" : ""), r.title));
       const meta = el("div", "row-wrap");
       meta.appendChild(el("span", "badge neutral", REMINDER_CATS[r.category] || "Reminder"));
       if (r.subject) meta.appendChild(el("span", `subject-pill tone-${subjectToneIndex(r.subject)}`, r.subject));
       meta.appendChild(el("span", "small-text muted tabular", fmtWhen(r.remind_at)));
       body.appendChild(meta);
+      body.addEventListener("click", () => { mem.editing = { kind: "reminder", key: r.reminder_key }; render(); });
       row.append(chk, body);
       rPanel.appendChild(row);
     }
@@ -1514,28 +1633,402 @@
     rPanel.appendChild(form);
     wrap.appendChild(rPanel);
 
-    // --- Upcoming events
+    // --- Events (tap a row to edit)
     const todayS = todayIso();
     const evs = (mem.events || []).filter((e) => !e.dismissed && e.date_str >= todayS).sort((a, b) => (a.date_str + a.start_hm).localeCompare(b.date_str + b.start_hm));
-    if (evs.length) {
-      const ePanel = el("section", "panel stack-sm");
-      ePanel.appendChild(el("h2", "panel-title", "Upcoming events"));
-      for (const e of evs.slice(0, 5)) {
-        const row = el("div", "smart-row");
-        const when = el("div", "smart-when tabular");
-        when.appendChild(el("span", "smart-title", e.date_str.slice(5).replace("-", "/")));
-        when.appendChild(el("span", "small-text muted", e.start_hm || "All day"));
-        const body = el("div", "stack-xs smart-body");
-        body.appendChild(el("span", "smart-title", e.title));
-        if (e.location) body.appendChild(el("span", "small-text muted", e.location));
-        const x = el("button", "btn ghost small", "Hide");
-        x.type = "button";
-        x.addEventListener("click", () => dismissEvent(e).then(() => render()).catch((er) => showToast(er.message, "error")));
-        row.append(when, body, x);
-        ePanel.appendChild(row);
-      }
-      wrap.appendChild(ePanel);
+    const ePanel = el("section", "panel stack-sm");
+    const eHead = el("div", "row-between");
+    eHead.appendChild(el("h2", "panel-title", "Upcoming events"));
+    const addEv = el("button", "btn secondary small", "+ Event");
+    addEv.type = "button";
+    addEv.addEventListener("click", () => { mem.editing = { kind: "event", key: null }; render(); });
+    eHead.appendChild(addEv);
+    ePanel.appendChild(eHead);
+    if (mem.editing && mem.editing.kind === "event") ePanel.appendChild(renderEditor());
+    if (!evs.length && !(mem.editing && mem.editing.kind === "event")) ePanel.appendChild(el("p", "small-text muted", "No upcoming events."));
+    for (const e of evs.slice(0, 8)) {
+      const row = el("div", "smart-row clickable");
+      const when = el("div", "smart-when tabular");
+      when.appendChild(el("span", "smart-title", e.date_str.slice(5).replace("-", "/")));
+      when.appendChild(el("span", "small-text muted", e.start_hm || "All day"));
+      const body = el("div", "stack-xs smart-body");
+      body.appendChild(el("span", "smart-title", e.title));
+      if (e.location) body.appendChild(el("span", "small-text muted", e.location));
+      row.append(when, body);
+      row.addEventListener("click", () => { mem.editing = { kind: "event", key: e.event_key }; render(); });
+      ePanel.appendChild(row);
     }
+    wrap.appendChild(ePanel);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Live voice agent (Gemini Live over WebSocket, ephemeral token minted by the home hub)
+  // ---------------------------------------------------------------------------
+  const LIVE_WS = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=";
+  const live = { state: "idle", ws: null, ctxIn: null, ctxOut: null, node: null, stream: null, playhead: 0, sources: [], muted: false, log: [], uTxt: "", mTxt: "", chips: [], wake: null, busyTools: 0, err: "", relay: "", raf: 0 };
+  const STR = { type: "STRING" };
+  const fdecl = (name, description, props, required) => {
+    const d = { name, description };
+    if (props && Object.keys(props).length) d.parameters = Object.assign({ type: "OBJECT", properties: props }, required ? { required } : {});
+    return d;
+  };
+  const LIVE_TOOLS = [{ functionDeclarations: [
+    fdecl("list_reminders", "List the student's reminders (open by default).", { include_done: { type: "BOOLEAN" } }),
+    fdecl("create_reminder", "Create a reminder that sends a phone notification at a local date-time.", { title: STR, when_iso: { type: "STRING", description: "Local YYYY-MM-DDTHH:MM" }, description: STR }, ["title", "when_iso"]),
+    fdecl("update_reminder", "Edit, reschedule or complete a reminder.", { reminder_key: STR, title_match: STR, title: STR, when_iso: STR, description: STR, completed: { type: "BOOLEAN" } }),
+    fdecl("delete_reminder", "Delete a reminder.", { reminder_key: STR, title_match: STR }),
+    fdecl("list_events", "List upcoming calendar events.", { days: { type: "INTEGER" } }),
+    fdecl("create_event", "Add a calendar event.", { title: STR, date: STR, start_hm: STR, end_hm: STR, location: STR, description: STR }, ["title", "date"]),
+    fdecl("delete_event", "Delete a calendar event.", { event_key: STR, title_match: STR }),
+    fdecl("list_homework", "List pending homework and tests.", { days_ahead: { type: "INTEGER" }, subject: STR }),
+    fdecl("mark_homework_done", "Mark a homework item as written/done.", { match: { type: "STRING", description: "Words from the subject or title." } }, ["match"]),
+    fdecl("get_schedule", "Get the class timetable for a date.", { date: { type: "STRING", description: "YYYY-MM-DD, default today" } }),
+    fdecl("review_status", "How many spaced-repetition cards are due."),
+    fdecl("ask_school_agent", "Delegate anything else to the full School Hub agent on the home server (lesson content and transcripts, printer, scans, grades, syncing, creating homework, textbooks...). Pass the complete request in natural language.", { request: STR }, ["request"]),
+  ] }];
+
+  function findBy(list, keyProp, args, textOf) {
+    if (args[keyProp]) return { item: list.find((x) => x[keyProp] === args[keyProp]) || null };
+    const q = String(args.title_match || args.match || "").toLowerCase();
+    if (!q) return { err: "Say which one." };
+    const hits = list.filter((x) => textOf(x).toLowerCase().includes(q));
+    if (hits.length === 1) return { item: hits[0] };
+    if (!hits.length) return { err: "Nothing matches." };
+    return { err: "Several match: " + hits.slice(0, 4).map((x) => textOf(x)).join(" | ") };
+  }
+  function parseWhen(iso) {
+    const d = new Date(String(iso || ""));
+    return Number.isFinite(d.getTime()) ? Math.floor(d.getTime() / 1000) : 0;
+  }
+  async function relayAsk(text) {
+    if (!live.relay) {
+      const prev = mem.selectedSessionKey;
+      await createMobileChat("Voice agent");
+      live.relay = mem.selectedSessionKey;
+      mem.selectedSessionKey = prev;
+    }
+    const now = nowEpoch();
+    await sbFetch("/rest/v1/schoolhub_agent_messages", {
+      method: "POST", headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({ user_id: mem.userId, message_key: genMobileKey("mob"), session_key: live.relay, role: "user", content_md: String(text).slice(0, 2000), tool_calls_json: [], model_used: "", status: "pending", error_text: "", created_at: now }),
+    });
+    const t0 = Date.now();
+    while (Date.now() - t0 < 80000) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const rows = await sbFetch(`/rest/v1/schoolhub_agent_messages?session_key=eq.${enc(live.relay)}&role=eq.assistant&created_at=gte.${now}&select=content_md,status,error_text&order=created_at.desc&limit=1`).catch(() => []);
+      const m = rows && rows[0];
+      if (m && (m.status === "done" || m.status === "error")) return m.status === "error" ? { ok: false, error: m.error_text || "Agent error" } : { ok: true, answer: String(m.content_md || "").slice(0, 1800) };
+    }
+    return { ok: false, error: "The home agent took too long to answer." };
+  }
+
+  const liveToolImpl = {
+    list_reminders: async (a) => ({ ok: true, reminders: mem.reminders.filter((r) => r.source_ref !== "test" && (a.include_done || !r.completed)).sort((x, y) => x.remind_at - y.remind_at).slice(0, 25).map((r) => ({ reminder_key: r.reminder_key, title: r.title, when: fmtWhen(r.remind_at), done: !!r.completed })) }),
+    create_reminder: async (a) => {
+      const w = parseWhen(a.when_iso) || nowEpoch() + 3600;
+      await addReminder(a.title, w * 1000, false);
+      return { ok: true, title: a.title, will_notify_at: fmtWhen(w) };
+    },
+    update_reminder: async (a) => {
+      const f = findBy(mem.reminders, "reminder_key", a, (x) => x.title);
+      if (!f.item) return { ok: false, error: f.err || "Not found." };
+      const p = {};
+      if (a.title) p.title = a.title;
+      if (a.description) p.description = a.description;
+      if (a.when_iso && parseWhen(a.when_iso)) p.remind_at = parseWhen(a.when_iso);
+      if (a.completed !== undefined) p.completed = !!a.completed;
+      await saveReminder(f.item, p);
+      return { ok: true, title: f.item.title, when: fmtWhen(f.item.remind_at) };
+    },
+    delete_reminder: async (a) => {
+      const f = findBy(mem.reminders, "reminder_key", a, (x) => x.title);
+      if (!f.item) return { ok: false, error: f.err || "Not found." };
+      await deleteReminder(f.item);
+      return { ok: true, deleted: f.item.title };
+    },
+    list_events: async (a) => {
+      const lim = new Date(Date.now() + (a.days || 30) * 86400000).toISOString().slice(0, 10);
+      return { ok: true, events: mem.events.filter((e) => !e.dismissed && e.date_str >= todayIso() && e.date_str <= lim).slice(0, 25).map((e) => ({ event_key: e.event_key, title: e.title, date: e.date_str, start: e.start_hm, location: e.location })) };
+    },
+    create_event: async (a) => {
+      if (!a.title || !/^\d{4}-\d{2}-\d{2}$/.test(a.date || "")) return { ok: false, error: "Need a title and a YYYY-MM-DD date." };
+      await createEvent(a);
+      return { ok: true, title: a.title, date: a.date };
+    },
+    delete_event: async (a) => {
+      const f = findBy(mem.events, "event_key", a, (x) => x.title);
+      if (!f.item) return { ok: false, error: f.err || "Not found." };
+      await deleteEvent(f.item);
+      return { ok: true, deleted: f.item.title };
+    },
+    list_homework: async (a) => {
+      const lim = new Date(Date.now() + (a.days_ahead || 14) * 86400000).toISOString().slice(0, 10);
+      return { ok: true, homework: mem.homework.filter((h) => h.due_date >= todayIso() && h.due_date <= lim && !h.written_on_paper && !h.ed_done && (!a.subject || normSubjectKey(h.subject).includes(normSubjectKey(a.subject)))).slice(0, 20).map((h) => ({ subject: h.subject, due: h.due_date, test: !!h.is_test, title: String(h.title || h.content_text || "").slice(0, 90) })) };
+    },
+    mark_homework_done: async (a) => {
+      const f = findBy(mem.homework.filter((h) => !h.written_on_paper), "ed_devoir_id", a, (h) => `${h.subject} ${h.title || ""} ${h.content_text || ""}`);
+      if (!f.item) return { ok: false, error: f.err || "Not found." };
+      await sbFetch(`/rest/v1/schoolhub_homework?user_id=eq.${enc(mem.userId)}&ed_devoir_id=eq.${enc(f.item.ed_devoir_id)}`, { method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify({ written_on_paper: true, updated_at: nowEpoch() }) });
+      f.item.written_on_paper = true;
+      return { ok: true, marked: `${f.item.subject}: ${String(f.item.title || "").slice(0, 60)}` };
+    },
+    get_schedule: async (a) => {
+      const d = a.date || todayIso();
+      return { ok: true, date: d, classes: mem.schedule.filter((e) => String(e.start_dt || e.date_str || "").slice(0, 10) === d && !e.is_cancelled).map((e) => ({ subject: e.subject, start: String(e.start_dt).slice(11, 16), end: String(e.end_dt).slice(11, 16), room: e.room || "" })) };
+    },
+    review_status: async () => ({ ok: true, due_cards: computeSrsStatsSnapshot("").dueNow }),
+    ask_school_agent: async (a) => relayAsk(a.request),
+  };
+
+  function liveContext() {
+    const now = new Date();
+    const days = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"];
+    const t = todayIso();
+    const cls = mem.schedule.filter((e) => String(e.start_dt || "").slice(0, 10) === t && !e.is_cancelled).map((e) => `${String(e.start_dt).slice(11, 16)} ${e.subject}`).join(", ") || "aucun";
+    const hw = mem.homework.filter((h) => h.due_date >= t && !h.written_on_paper && !h.ed_done).slice(0, 8).map((h) => `${h.subject} pour ${h.due_date}${h.is_test ? " (contrôle)" : ""}: ${String(h.title || h.content_text || "").slice(0, 50)}`).join(" ; ") || "aucun";
+    const rem = mem.reminders.filter((r) => !r.completed && r.source_ref !== "test").slice(0, 6).map((r) => `${r.title} (${fmtWhen(r.remind_at)})`).join(" ; ") || "aucun";
+    return `Tu es "School Hub", l'assistant vocal de Laurent (lycéen en Seconde, France). Réponds dans la langue de l'utilisateur (français par défaut), en 1 à 2 phrases courtes, ton oral naturel, sans markdown ni listes. ` +
+      `Utilise les outils pour créer, modifier ou supprimer des rappels et événements, lire les devoirs, l'emploi du temps et les révisions. Pour tout le reste (contenu des cours enregistrés, imprimante, scans, notes, synchronisation, création de devoirs), appelle ask_school_agent avec la demande complète. ` +
+      `Après un outil réussi, confirme très brièvement (ex: "C'est noté, demain à 7h30."). Ne pose une question que si c'est indispensable.\n` +
+      `Maintenant: ${days[now.getDay()]} ${t} ${now.toTimeString().slice(0, 5)} (heure locale). Cours aujourd'hui: ${cls}. Devoirs à venir: ${hw}. Rappels ouverts: ${rem}.`;
+  }
+
+  async function liveToken() {
+    const now = nowEpoch();
+    const pick = (meta) => meta && meta.workload_json && meta.workload_json.live;
+    let L = pick(mem.meta);
+    if (!L || !L.token || L.nse - now < 90) {
+      const rows = await sbFetch("/rest/v1/schoolhub_meta?select=workload_json&limit=1");
+      if (rows && rows[0]) { L = pick(rows[0]); if (mem.meta) mem.meta.workload_json = rows[0].workload_json; }
+    }
+    if (!L || !L.token || L.nse - now < 30) throw new Error("Your home hub has not issued a live voice key yet. Make sure the hub is online and try again in a minute.");
+    return L;
+  }
+
+  function liveUi() {
+    if (live.raf) return;
+    live.raf = requestAnimationFrame(() => {
+      live.raf = 0;
+      const set = (id, txt) => { const n = document.getElementById(id); if (n) n.textContent = txt; };
+      set("live-status", liveStatusText());
+      set("live-u", live.uTxt);
+      set("live-m", live.mTxt);
+      const orb = document.getElementById("live-orb");
+      if (orb) orb.className = "live-orb " + liveVisual();
+      const lg = document.getElementById("live-log");
+      if (lg) {
+        lg.textContent = "";
+        for (const l of live.log.slice(-8)) lg.appendChild(el("p", "live-line " + l.role, (l.role === "user" ? "You: " : l.role === "tool" ? "" : "Agent: ") + l.text));
+        lg.scrollTop = lg.scrollHeight;
+      }
+    });
+  }
+  function liveVisual() {
+    if (live.state === "connecting") return "connecting";
+    if (live.busyTools > 0) return "working";
+    if (live.sources.length) return "speaking";
+    return live.muted ? "muted" : "listening";
+  }
+  function liveStatusText() {
+    return { connecting: "Connecting...", working: "Working on it...", speaking: "Speaking", muted: "Muted", listening: "Listening" }[liveVisual()] || "";
+  }
+  function liveFlushLines() {
+    if (live.uTxt.trim()) live.log.push({ role: "user", text: live.uTxt.trim() });
+    if (live.mTxt.trim()) live.log.push({ role: "agent", text: live.mTxt.trim() });
+    live.uTxt = ""; live.mTxt = "";
+  }
+
+  function livePlay(b64) {
+    const ctx = live.ctxOut;
+    if (!ctx) return;
+    const bin = atob(b64);
+    const n = bin.length >> 1;
+    const buf = ctx.createBuffer(1, n, 24000);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) {
+      const v = (bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8)) << 16 >> 16;
+      ch[i] = v / 32768;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    const at = Math.max(ctx.currentTime + 0.02, live.playhead);
+    src.start(at);
+    live.playhead = at + buf.duration;
+    live.sources.push(src);
+    src.onended = () => { live.sources = live.sources.filter((x) => x !== src); liveUi(); };
+  }
+  function liveFlushAudio() {
+    for (const s of live.sources) { try { s.stop(); } catch (_e) {} }
+    live.sources = [];
+    if (live.ctxOut) live.playhead = live.ctxOut.currentTime;
+  }
+
+  function liveSend(obj) {
+    if (live.ws && live.ws.readyState === 1) live.ws.send(JSON.stringify(obj));
+  }
+  function liveSendAudio(ab) {
+    if (live.state !== "live" || live.muted || !live.ws || live.ws.readyState !== 1) return;
+    const u8 = new Uint8Array(ab);
+    let bin = "";
+    for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+    live.ws.send(JSON.stringify({ realtimeInput: { audio: { data: btoa(bin), mimeType: "audio/pcm;rate=16000" } } }));
+  }
+
+  async function liveRunTools(calls) {
+    const out = [];
+    for (const c of calls) {
+      live.busyTools++;
+      live.log.push({ role: "tool", text: "· " + c.name.replace(/_/g, " ") });
+      liveUi();
+      let res;
+      try {
+        const fn = liveToolImpl[c.name];
+        res = fn ? await fn(c.args || {}) : { ok: false, error: "Unknown tool." };
+      } catch (e) {
+        res = { ok: false, error: String((e && e.message) || e).slice(0, 160) };
+      }
+      live.busyTools--;
+      out.push({ id: c.id, name: c.name, response: res });
+      if (/reminder|event|homework/.test(c.name)) render();
+    }
+    liveSend({ toolResponse: { functionResponses: out } });
+    liveUi();
+  }
+
+  function liveHandle(m) {
+    const sc = m.serverContent;
+    if (sc) {
+      if (sc.interrupted) liveFlushAudio();
+      if (sc.inputTranscription && sc.inputTranscription.text) {
+        if (live.mTxt.trim()) liveFlushLines();
+        live.uTxt += sc.inputTranscription.text;
+      }
+      if (sc.outputTranscription && sc.outputTranscription.text) {
+        if (live.uTxt.trim()) { live.log.push({ role: "user", text: live.uTxt.trim() }); live.uTxt = ""; }
+        live.mTxt += sc.outputTranscription.text;
+      }
+      for (const p of (sc.modelTurn && sc.modelTurn.parts) || []) {
+        if (p.inlineData && p.inlineData.data) livePlay(p.inlineData.data);
+      }
+      if (sc.turnComplete) liveFlushLines();
+    }
+    if (m.toolCall && m.toolCall.functionCalls) liveRunTools(m.toolCall.functionCalls);
+    if (m.goAway) live.log.push({ role: "tool", text: "· session will end soon" });
+    liveUi();
+  }
+
+  function liveOpenSocket(L) {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(LIVE_WS + encodeURIComponent(L.token));
+      live.ws = ws;
+      let ready = false;
+      ws.onopen = () => ws.send(JSON.stringify({ setup: {
+        model: "models/" + (L.model || "gemini-3.8-live"),
+        generationConfig: { responseModalities: ["AUDIO"] },
+        inputAudioTranscription: {}, outputAudioTranscription: {},
+        contextWindowCompression: { slidingWindow: {} },
+        systemInstruction: { parts: [{ text: liveContext() }] },
+        tools: LIVE_TOOLS,
+      } }));
+      ws.onmessage = async (ev) => {
+        let m;
+        try { m = JSON.parse(typeof ev.data === "string" ? ev.data : await ev.data.text()); } catch (_e) { return; }
+        if (m.setupComplete && !ready) { ready = true; resolve(); }
+        liveHandle(m);
+      };
+      ws.onerror = () => { if (!ready) reject(new Error("Could not reach Gemini Live.")); };
+      ws.onclose = (ev) => {
+        if (!ready) reject(new Error("Live session refused (" + ev.code + ")."));
+        else if (live.state === "live") liveStop("Session ended.");
+      };
+    });
+  }
+
+  async function liveStart() {
+    if (live.state === "connecting" || live.state === "live") return;
+    Object.assign(live, { state: "connecting", err: "", log: [], uTxt: "", mTxt: "", muted: false, busyTools: 0, playhead: 0, sources: [] });
+    render();
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC || !navigator.mediaDevices || !window.WebSocket) throw new Error("This browser does not support live audio.");
+      live.ctxOut = new AC();
+      live.ctxIn = new AC();
+      live.ctxOut.resume();
+      live.ctxIn.resume();
+      const [L, stream] = await Promise.all([
+        liveToken(),
+        navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }),
+      ]);
+      live.stream = stream;
+      await live.ctxIn.audioWorklet.addModule("pcm-worklet.js");
+      live.node = new AudioWorkletNode(live.ctxIn, "pcm16k");
+      live.ctxIn.createMediaStreamSource(stream).connect(live.node);
+      live.node.port.onmessage = (e) => liveSendAudio(e.data);
+      await liveOpenSocket(L);
+      live.state = "live";
+      try { if (navigator.wakeLock) live.wake = await navigator.wakeLock.request("screen"); } catch (_e) {}
+      render();
+    } catch (e) {
+      const msg = e && e.name === "NotAllowedError" ? "Microphone permission was denied." : String((e && e.message) || e);
+      liveStop(msg);
+    }
+  }
+
+  function liveStop(msg) {
+    const was = live.state;
+    try { if (live.ws) { live.ws.onclose = null; live.ws.close(); } } catch (_e) {}
+    try { if (live.node) live.node.disconnect(); } catch (_e) {}
+    try { if (live.stream) live.stream.getTracks().forEach((t) => t.stop()); } catch (_e) {}
+    try { if (live.ctxIn) live.ctxIn.close(); } catch (_e) {}
+    try { liveFlushAudio(); if (live.ctxOut) live.ctxOut.close(); } catch (_e) {}
+    try { if (live.wake) live.wake.release(); } catch (_e) {}
+    Object.assign(live, { ws: null, node: null, stream: null, ctxIn: null, ctxOut: null, wake: null, sources: [], busyTools: 0 });
+    live.state = msg ? "error" : "idle";
+    live.err = msg || "";
+    if (was !== "idle" || msg) { liveFlushLines(); render(); }
+  }
+
+  function renderLivePanel(wrap) {
+    const p = el("section", "panel live-panel stack-sm");
+    const head = el("div", "row-between");
+    const cp = el("div", "stack-xs");
+    cp.appendChild(el("h2", "panel-title", "Talk to School Hub"));
+    cp.appendChild(el("span", "small-text muted", "Live voice. Ask anything, or say things like \"remind me to bring my calculator tomorrow at 7:30\"."));
+    head.appendChild(cp);
+    p.appendChild(head);
+    if (live.state === "idle" || live.state === "error") {
+      if (live.err) p.appendChild(el("div", "notice error small-text", live.err));
+      const b = el("button", "btn primary live-talk", "");
+      b.type = "button";
+      b.append(svgIcon("bot", 20), el("span", null, "Tap to talk"));
+      b.addEventListener("click", () => liveStart());
+      p.appendChild(b);
+    } else {
+      const orb = el("div", "live-orb " + liveVisual());
+      orb.id = "live-orb";
+      p.appendChild(orb);
+      const st = el("p", "live-status", liveStatusText());
+      st.id = "live-status";
+      const u = el("p", "live-cap you", live.uTxt);
+      u.id = "live-u";
+      const m = el("p", "live-cap agent", live.mTxt);
+      m.id = "live-m";
+      const lg = el("div", "live-log");
+      lg.id = "live-log";
+      p.append(st, u, m, lg);
+      const row = el("div", "row-wrap");
+      const mute = el("button", "btn secondary small", live.muted ? "Unmute" : "Mute");
+      mute.type = "button";
+      mute.addEventListener("click", () => { live.muted = !live.muted; render(); });
+      const end = el("button", "btn ghost small", "End");
+      end.type = "button";
+      end.addEventListener("click", () => liveStop(""));
+      row.append(mute, end);
+      p.appendChild(row);
+      liveUi();
+    }
+    wrap.appendChild(p);
   }
 
   function parseExtra(card) {
@@ -1817,6 +2310,7 @@
   }
 
   function renderAgentTab(wrap) {
+    renderLivePanel(wrap);
     const topPanel = el("section", "panel stack-sm");
     const topRow = el("div", "row-between");
     const tBox = el("div", "stack-xs");
@@ -3452,7 +3946,7 @@
       if (id === "review" && srsSnap.dueNow > 0) {
         b.appendChild(el("span", "nav-count tabular", srsSnap.dueNow > 99 ? "99+" : String(srsSnap.dueNow)));
       }
-      b.addEventListener("click", () => { mem.activeTab = id; render(); });
+      b.addEventListener("click", () => { if (id !== "agent") liveStop(""); mem.activeTab = id; render(); });
       nav.appendChild(b);
     }
     shell.appendChild(nav);
@@ -3512,6 +4006,7 @@
     }, 1000);
   }
 
+  document.addEventListener("visibilitychange", () => { if (document.hidden) liveStop(""); });
   document.addEventListener("DOMContentLoaded", () => {
     installTouchLocks();
     registerServiceWorker();
