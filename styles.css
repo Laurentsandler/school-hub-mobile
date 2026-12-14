@@ -1226,3 +1226,45 @@ a:focus-visible {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
+
+/* ---- Smart Hub: reminders, events, no-paper drills ---- */
+input[type="datetime-local"] {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  color: inherit;
+  font: inherit;
+}
+.smart-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); }
+.smart-row:first-of-type { border-top: 0; }
+.smart-body { flex: 1; min-width: 0; }
+.smart-title { font-weight: 600; overflow-wrap: anywhere; }
+.smart-when { display: flex; flex-direction: column; min-width: 54px; }
+.smart-check {
+  flex: none; width: 34px; height: 34px; border-radius: 50%;
+  border: 2px solid var(--border-strong); background: transparent; color: transparent;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.smart-check:active { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+.smart-form { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 6px; }
+.gcal-chip.event { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+.mcq-face { gap: 12px; }
+.mcq-list { display: flex; flex-direction: column; gap: 8px; }
+.mcq-opt {
+  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
+  min-height: 52px; padding: 10px 12px; border: 1.5px solid var(--border-strong);
+  border-radius: 12px; background: var(--bg-surface); color: inherit; font: inherit; cursor: pointer;
+}
+.mcq-opt:active:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); }
+.mcq-opt:disabled { cursor: default; opacity: 1; }
+.mcq-opt.correct { background: var(--ok-soft); border-color: var(--ok); color: var(--ok-ink); }
+.mcq-opt.wrong { background: var(--danger-soft); border-color: var(--danger); color: var(--danger-ink); }
+.mcq-key {
+  flex: none; width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center;
+  justify-content: center; font-weight: 700; font-size: 13px; background: var(--accent-soft); color: var(--accent-ink);
+}
+.mcq-text { flex: 1; min-width: 0; }
+.mcq-text p { margin: 0; }
