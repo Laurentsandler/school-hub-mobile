@@ -58,6 +58,7 @@
     pushSubs: [],
     pushEndpoint: "",
     remShowDone: false,
+    notifOpen: false,
     editing: null,
   };
 
@@ -1534,6 +1535,34 @@
     return box;
   }
 
+  const ORIGIN = { lesson: "From a lesson", email: "From a school email", manual: "Added by you", agent: "Added by the agent" };
+  function dayLabel(epoch) {
+    const d = new Date(epoch * 1000), t0 = new Date(); t0.setHours(0, 0, 0, 0);
+    const diff = Math.floor((new Date(d).setHours(0, 0, 0, 0) - t0.getTime()) / 86400000);
+    if (diff < 0) return "Overdue";
+    if (diff === 0) return "Today";
+    if (diff === 1) return "Tomorrow";
+    if (diff < 7) return d.toLocaleDateString([], { weekday: "long" });
+    return d.toLocaleDateString([], { day: "numeric", month: "short" });
+  }
+  function lastDeliveryText() {
+    const p = mem.meta && mem.meta.workload_json && mem.meta.workload_json.push;
+    if (!p || !p.at) return "no delivery yet";
+    const mins = Math.max(0, Math.round((Date.now() / 1000 - p.at) / 60));
+    const ago = mins < 1 ? "just now" : mins < 60 ? `${mins} min ago` : mins < 1440 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} d ago`;
+    return p.ok ? `last sent ${ago}` : `last attempt failed ${ago} (${p.err || "error"})`;
+  }
+  async function testNotification() {
+    let local = "not shown";
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      await reg.showNotification("School Hub", { body: "This device can show notifications.", icon: "icon-192.png", tag: "local-test" });
+      local = "shown";
+    } catch (_e) {}
+    await addReminder("Test notification", Date.now() + 1000, true);
+    return local;
+  }
+
   function renderSmartPanels(wrap) {
     // --- Notifications
     const mine = mySub();
@@ -1541,12 +1570,12 @@
     const nHead = el("div", "row-between");
     const nCopy = el("div", "stack-xs");
     nCopy.appendChild(el("h2", "panel-title", "Notifications"));
-    nCopy.appendChild(el("span", "small-text muted", mine ? "On for this device" : "New homework, due dates, reminders and study nudges"));
+    nCopy.appendChild(el("span", "small-text muted", mine ? "On · " + lastDeliveryText() : "New homework, due dates, reminders and study nudges"));
     nHead.appendChild(nCopy);
     if (!mine) {
       const on = el("button", "btn primary small", "Enable");
       on.type = "button";
-      on.addEventListener("click", () => withBusy("push", async () => { await enablePush(); showToast("Notifications enabled", "ok"); render(); }).catch((e) => showToast(e.message, "error")));
+      on.addEventListener("click", () => withBusy("push", async () => { await enablePush(); await testNotification().catch(() => {}); showToast("Enabled. A test notification is on its way.", "ok"); render(); }).catch((e) => showToast(e.message, "error")));
       nHead.appendChild(on);
     } else {
       const off = el("button", "btn ghost small", "Turn off");
@@ -1560,7 +1589,11 @@
     }
     if (mine) {
       const tg = el("div", "row-wrap");
-      for (const [pk, lbl] of PUSH_PREF_LABELS) {
+      const setBtn = el("button", "btn ghost small", mem.notifOpen ? "Hide settings" : "Settings");
+      setBtn.type = "button";
+      setBtn.addEventListener("click", () => { mem.notifOpen = !mem.notifOpen; render(); });
+      tg.appendChild(setBtn);
+      for (const [pk, lbl] of (mem.notifOpen ? PUSH_PREF_LABELS : [])) {
         const on = (mine.prefs_json || {})[pk] !== false;
         const b = el("button", "btn small " + (on ? "secondary" : "ghost"), (on ? "On · " : "Off · ") + lbl);
         b.type = "button";
@@ -1569,7 +1602,7 @@
       }
       const test = el("button", "btn ghost small", "Send test");
       test.type = "button";
-      test.addEventListener("click", () => addReminder("Test notification", Date.now() + 1000, true).then(() => showToast("Test queued: it arrives within about 2 minutes.", "ok")).catch((e) => showToast(e.message, "error")));
+      test.addEventListener("click", () => testNotification().then((l) => showToast(`Device test ${l}. Server test arrives within about a minute.`, "ok")).catch((e) => showToast(e.message, "error")));
       tg.appendChild(test);
       nPanel.appendChild(tg);
     }
@@ -1594,7 +1627,10 @@
     rPanel.appendChild(rHead);
     if (mem.editing && mem.editing.kind === "reminder") rPanel.appendChild(renderEditor());
     if (!shown.length) rPanel.appendChild(el("p", "small-text muted", "Reminders appear automatically from your lessons and school messages. You can also add your own below or just ask the voice agent."));
-    for (const r of shown.slice(0, mem.remShowDone ? 40 : 10)) {
+    let lastGroup = "";
+    for (const r of shown.slice(0, mem.remShowDone ? 40 : 12)) {
+      const grp = r.completed ? "Done" : dayLabel(r.remind_at);
+      if (grp !== lastGroup) { rPanel.appendChild(el("div", "smart-group" + (grp === "Overdue" ? " overdue" : ""), grp)); lastGroup = grp; }
       const row = el("div", "smart-row");
       const chk = el("button", "smart-check" + (r.completed ? " is-done" : ""), "");
       chk.type = "button";
@@ -1606,7 +1642,8 @@
       const meta = el("div", "row-wrap");
       meta.appendChild(el("span", "badge neutral", REMINDER_CATS[r.category] || "Reminder"));
       if (r.subject) meta.appendChild(el("span", `subject-pill tone-${subjectToneIndex(r.subject)}`, r.subject));
-      meta.appendChild(el("span", "small-text muted tabular", fmtWhen(r.remind_at)));
+      meta.appendChild(el("span", "small-text muted tabular", new Date(r.remind_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })));
+      if (ORIGIN[r.source_type]) meta.appendChild(el("span", "small-text muted", "· " + ORIGIN[r.source_type]));
       body.appendChild(meta);
       body.addEventListener("click", () => { mem.editing = { kind: "reminder", key: r.reminder_key }; render(); });
       row.append(chk, body);
@@ -1654,6 +1691,7 @@
       const body = el("div", "stack-xs smart-body");
       body.appendChild(el("span", "smart-title", e.title));
       if (e.location) body.appendChild(el("span", "small-text muted", e.location));
+      if (ORIGIN[e.source_type]) body.appendChild(el("span", "small-text muted", ORIGIN[e.source_type]));
       row.append(when, body);
       row.addEventListener("click", () => { mem.editing = { kind: "event", key: e.event_key }; render(); });
       ePanel.appendChild(row);
@@ -2935,6 +2973,7 @@
         top.appendChild(el("span", `subject-pill tone-${subjectToneIndex(hw.subject)}`, hw.subject));
         const bRow = el("div", "row-wrap");
         if (hw.is_test) bRow.appendChild(el("span", "badge warn", "Test"));
+        if (hw.source_type && hw.source_type !== "ecoledirecte") bRow.appendChild(el("span", "badge neutral", hw.source_type === "lesson" ? "Lesson" : hw.source_type === "email" ? "Email" : "You"));
         if (hw.study_guide_md) bRow.appendChild(el("span", "badge info", "Guide"));
         if (hw.written_on_paper) bRow.appendChild(el("span", "badge ok", "Written"));
         else if (hw.ai_solution_md) bRow.appendChild(el("span", "badge info", "Sheet"));
@@ -2978,6 +3017,18 @@
         showToast(nextVal ? "Marked written on paper." : "Unmarked.", "ok");
       }).catch((e) => showToast(e.message, "error")));
       dHead.appendChild(toggleBtn);
+      if (selected.source_type && selected.source_type !== "ecoledirecte") {
+        const rm = el("button", "btn ghost small", "Remove");
+        rm.type = "button";
+        rm.title = "Not real homework or a duplicate: delete it";
+        rm.addEventListener("click", () => withBusy("hwRm", async () => {
+          await sbFetch(`/rest/v1/schoolhub_homework?user_id=eq.${enc(mem.userId)}&ed_devoir_id=eq.${enc(selected.ed_devoir_id)}`, { method: "DELETE" });
+          mem.homework = mem.homework.filter((h) => h.ed_devoir_id !== selected.ed_devoir_id);
+          mem.selectedHwId = null;
+          showToast("Removed.", "ok");
+        }).catch((e) => showToast(e.message, "error")));
+        dHead.appendChild(rm);
+      }
       detailPanel.appendChild(dHead);
 
       const promptBox = el("div", "item-box stack-xs");

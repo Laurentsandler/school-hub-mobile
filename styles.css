@@ -1288,3 +1288,6 @@ input[type="datetime-local"] {
 .live-line { margin: 0; font-size: 13px; }
 .live-line.user { color: var(--accent-ink); }
 .live-line.tool { color: var(--ok-ink); font-style: italic; }
+
+.smart-group { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted, #667085); margin: 10px 0 0; }
+.smart-group.overdue { color: var(--danger); }
