@@ -64,7 +64,14 @@
     waPollTimer: null,
     waNudgeMap: {},
     waAnswerMap: {},
+    waAudioCallId: "",
+    waAudioWs: null,
+    waAudioCtx: null,
+    waAudioHb: null,
+    waAudioNextAt: 0,
   };
+
+  const MOB_TAPBACKS = ["❤️", "👍", "👎", "😂", "‼️", "❓"];
 
   const MOB_WA_VOICES = [
     ["Aoede", "Aoede (Warm Female)"],
@@ -81,6 +88,14 @@
 
   function isMobCallLive(c) {
     return !!c && MOB_WA_LIVE_STATUSES.has(String(c.status || "").toLowerCase());
+  }
+
+  function isMobCallAwaitingLang(c) {
+    return !!c && String(c.status || "").toLowerCase() === "awaiting_language";
+  }
+
+  function isMobCallAttention(c) {
+    return isMobCallLive(c) || isMobCallAwaitingLang(c);
   }
 
   function el(tag, className, text) {
@@ -514,6 +529,7 @@
   function clearSession() {
     stopAgentPoll();
     stopWaCallPoll();
+    stopMobAudioMonitor();
     for (const url of Object.values(mem.pdfPreviewMap)) {
       try { URL.revokeObjectURL(url); } catch (_e) {}
     }
@@ -618,13 +634,19 @@
       mem.waCalls = rows;
       updateMobileCallCardsInDom();
     }
-    if (!mem.waCalls.some(isMobCallLive)) {
+    if (mem.waAudioCallId) {
+      const monCall = findMobCall(mem.waAudioCallId);
+      if (monCall && !isMobCallLive(monCall)) {
+        stopMobAudioMonitor();
+      }
+    }
+    if (!mem.waCalls.some(isMobCallAttention)) {
       stopWaCallPoll();
     }
   }
 
   function ensureWaCallPoll() {
-    const anyLive = (mem.waCalls || []).some(isMobCallLive);
+    const anyLive = (mem.waCalls || []).some(isMobCallAttention);
     if (!anyLive) {
       stopWaCallPoll();
       return;
@@ -2194,47 +2216,138 @@
     return out;
   }
 
+  function stopMobAudioMonitor() {
+    if (mem.waAudioHb) { clearInterval(mem.waAudioHb); mem.waAudioHb = null; }
+    if (mem.waAudioWs) { try { mem.waAudioWs.onclose = null; mem.waAudioWs.close(); } catch (_e) {} mem.waAudioWs = null; }
+    if (mem.waAudioCtx) { try { mem.waAudioCtx.close(); } catch (_e) {} mem.waAudioCtx = null; }
+    mem.waAudioCallId = "";
+    mem.waAudioNextAt = 0;
+    updateMobileCallCardsInDom();
+  }
+
+  async function startMobAudioMonitor(callId) {
+    if (mem.waAudioCallId === callId && mem.waAudioWs) {
+      stopMobAudioMonitor();
+      return;
+    }
+    stopMobAudioMonitor();
+    try {
+      await refreshSessionIfNeeded();
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC || !window.WebSocket) throw new Error("Browser does not support live audio monitor.");
+      const ctx = new AC({ sampleRate: 16000 });
+      ctx.resume().catch(() => {});
+      const rtUrl = `${SUPABASE_URL.replace(/^https/, "wss")}/realtime/v1/websocket?apikey=${encodeURIComponent(SUPABASE_KEY)}&vsn=1.0.0`;
+      const ws = new WebSocket(rtUrl);
+      const topic = `realtime:wa-call-${callId}`;
+      mem.waAudioCallId = callId;
+      mem.waAudioWs = ws;
+      mem.waAudioCtx = ctx;
+      mem.waAudioNextAt = ctx.currentTime + 0.05;
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          topic,
+          event: "phx_join",
+          payload: { config: { broadcast: { self: false }, presence: { key: "" } }, access_token: mem.accessToken },
+          ref: "1",
+        }));
+        mem.waAudioHb = setInterval(() => {
+          if (ws.readyState === 1) ws.send(JSON.stringify({ topic: "phoenix", event: "heartbeat", payload: {}, ref: "hb" }));
+        }, 18000);
+      };
+      ws.onmessage = (ev) => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (_e) { return; }
+        if (msg.event !== "broadcast" || !msg.payload) return;
+        const inner = msg.payload.payload || msg.payload;
+        const b64 = inner && inner.pcm16;
+        if (!b64 || !mem.waAudioCtx) return;
+        const bin = atob(b64);
+        const n = bin.length >> 1;
+        if (!n) return;
+        const c = mem.waAudioCtx;
+        const buf = c.createBuffer(1, n, Number(inner.sr || 16000));
+        const ch = buf.getChannelData(0);
+        for (let i = 0; i < n; i++) {
+          const s = (bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8)) << 16 >> 16;
+          ch[i] = s / 32768;
+        }
+        const src = c.createBufferSource();
+        src.buffer = buf;
+        src.connect(c.destination);
+        const at = Math.max(c.currentTime + 0.03, mem.waAudioNextAt || 0);
+        src.start(at);
+        mem.waAudioNextAt = at + buf.duration;
+      };
+      ws.onerror = () => showToast("Live audio monitor connection error", "error");
+      ws.onclose = () => {
+        if (mem.waAudioWs === ws) stopMobAudioMonitor();
+      };
+      updateMobileCallCardsInDom();
+    } catch (err) {
+      showToast((err && err.message) || "Could not start live monitor", "error");
+    }
+  }
+
   function buildMobCallCardBody(call) {
     const body = el("div", "stack-xs");
     const isLive = isMobCallLive(call);
+    const isLang = isMobCallAwaitingLang(call);
+    const isListening = mem.waAudioCallId === call.call_id && !!mem.waAudioWs;
     const head = el("div", "row-between");
     const left = el("div", "row-wrap");
     left.appendChild(svgIcon("phone", 15));
     left.appendChild(el("strong", null, call.contact_name || call.phone_e164 || call.target_raw || "WhatsApp Call"));
-    const stBadge = el("span", "badge " + (isLive ? "info" : (call.status === "failed" ? "error" : "ok")), String(call.status || "ended").toUpperCase());
+    const stText = isLang ? "CHOOSE LANGUAGE" : String(call.status || "ended").toUpperCase();
+    const stBadge = el("span", "badge " + ((isLive || isLang) ? "info" : (call.status === "failed" ? "error" : "ok")), stText);
     left.appendChild(stBadge);
     left.appendChild(el("span", "small-text muted", `${call.voice_name || "Aoede"} · ${call.model || "gemini-live-1"}`));
     head.appendChild(left);
     if (isLive) {
+      const rb = el("div", "row-wrap");
+      const monB = el("button", "btn " + (isListening ? "primary" : "secondary") + " small", isListening ? "Listening (Stop)" : "Listen In");
+      monB.type = "button";
+      monB.addEventListener("click", () => startMobAudioMonitor(call.call_id));
+      rb.appendChild(monB);
+
       const hb = el("button", "btn danger small", "Hang Up");
       hb.type = "button";
       hb.addEventListener("click", () => withBusy("mobHangup", () => sendWaCallAction("hangup", call.call_id, {})).catch((e) => showToast(e.message, "error")));
-      head.appendChild(hb);
+      rb.appendChild(hb);
+      head.appendChild(rb);
     }
     body.appendChild(head);
 
     const pq = call.pending_question_json;
-    if (isLive && pq && pq.question) {
+    if (isLang || (isLive && pq && pq.question)) {
       const pqBox = el("div", "wa-pq-alert");
       const pqHdr = el("div", "row-between");
-      pqHdr.appendChild(el("strong", "small-text", "Checking with Laurent"));
-      pqHdr.appendChild(el("span", "badge warn", "Tap or Reply"));
+      pqHdr.appendChild(el("strong", "small-text", isLang ? "Choose Call Language Before Dialing" : "Checking with Laurent"));
+      pqHdr.appendChild(el("span", "badge warn", isLang ? "Ready to dial" : "Tap or Reply"));
       pqBox.appendChild(pqHdr);
-      pqBox.appendChild(el("div", null, pq.question));
-      const opts = Array.isArray(pq.options) && pq.options.length ? pq.options : (pq.kind === "yes_no" ? ["Yes", "No"] : []);
-      if (opts.length) {
-        const bRow = el("div", "row-wrap");
-        for (const opt of opts) {
-          const ob = el("button", "btn primary small", opt);
-          ob.type = "button";
-          ob.addEventListener("click", () => withBusy("mobAnswer", async () => {
-            await sendWaCallAction("answer", call.call_id, { answer: opt, qid: pq.qid || "" });
-            showToast("Answer sent to call agent", "ok");
-          }).catch((e) => showToast(e.message, "error")));
-          bRow.appendChild(ob);
-        }
-        pqBox.appendChild(bRow);
+      pqBox.appendChild(el("div", null, (pq && pq.question) || "Which language should I speak on this call?"));
+      const opts = isLang
+        ? ["French", "English"]
+        : (Array.isArray(pq && pq.options) && pq.options.length ? pq.options : ((pq && pq.kind === "yes_no") ? ["Yes", "No"] : []));
+      const bRow = el("div", "row-wrap");
+      for (const opt of opts) {
+        const lbl = isLang ? (opt === "French" ? "🇫🇷 French" : (opt === "English" ? "🇬🇧 English" : opt)) : opt;
+        const ob = el("button", "btn primary small", lbl);
+        ob.type = "button";
+        ob.addEventListener("click", () => withBusy("mobAnswer", async () => {
+          await sendWaCallAction("answer", call.call_id, isLang ? { language: opt, answer: opt, qid: (pq && pq.qid) || "" } : { answer: opt, qid: (pq && pq.qid) || "" });
+          showToast(isLang ? `Dialing in ${opt}...` : "Answer sent to call agent", "ok");
+        }).catch((e) => showToast(e.message, "error")));
+        bRow.appendChild(ob);
       }
+      if (isLang) {
+        const cancelB = el("button", "btn ghost small", "Cancel Call");
+        cancelB.type = "button";
+        cancelB.addEventListener("click", () => withBusy("mobHangup", () => sendWaCallAction("hangup", call.call_id, {})).catch((e) => showToast(e.message, "error")));
+        bRow.appendChild(cancelB);
+      }
+      pqBox.appendChild(bRow);
       body.appendChild(pqBox);
     }
 
@@ -2260,7 +2373,7 @@
     if (notes.length) {
       body.appendChild(el("div", "small-text muted", "Notes: " + notes.slice(-3).map((n) => `${n.title}: ${n.content}`).join(" | ")));
     }
-    if (!isLive && call.summary_md) {
+    if (!isLive && !isLang && call.summary_md) {
       body.appendChild(el("div", "small-text muted", "Summary: " + String(call.summary_md).slice(0, 240)));
     }
     return body;
@@ -2269,7 +2382,8 @@
   function buildMobCallCard(call) {
     const cid = call.call_id;
     const isLive = isMobCallLive(call);
-    const hasPq = !!(isLive && call.pending_question_json && call.pending_question_json.question);
+    const isLang = isMobCallAwaitingLang(call);
+    const hasPq = isLang || !!(isLive && call.pending_question_json && call.pending_question_json.question);
     const wrap = el("div", "wa-chat-card" + (isLive ? " is-live" : "") + (hasPq ? " has-question" : ""));
     wrap.dataset.waMobCardId = cid;
     wrap.dataset.mobKeepFocus = "1";
@@ -2282,22 +2396,23 @@
     const pqIn = el("input");
     pqIn.type = "text";
     pqIn.value = mem.waAnswerMap[cid] || "";
-    pqIn.placeholder = "Reply for Laurent...";
+    pqIn.placeholder = isLang ? "Other language (Spanish, Italian...)" : "Reply for Laurent...";
     pqIn.addEventListener("input", () => { mem.waAnswerMap[cid] = pqIn.value; });
-    const pqBtn = el("button", "btn primary small", "Reply");
+    const pqBtn = el("button", "btn primary small", isLang ? "Dial" : "Reply");
     pqBtn.type = "submit";
     pqForm.append(pqIn, pqBtn);
     pqForm.addEventListener("submit", (e) => {
       e.preventDefault();
       if (!pqIn.value.trim()) return;
       const latest = findMobCall(cid);
+      const langMode = isMobCallAwaitingLang(latest);
       const qid = (latest && latest.pending_question_json && latest.pending_question_json.qid) || "";
       const ans = pqIn.value.trim();
       withBusy("mobAnswer", async () => {
-        await sendWaCallAction("answer", cid, { answer: ans, qid });
+        await sendWaCallAction("answer", cid, langMode ? { language: ans, answer: ans, qid } : { answer: ans, qid });
         mem.waAnswerMap[cid] = "";
         pqIn.value = "";
-        showToast("Sent answer to call agent", "ok");
+        showToast(langMode ? `Dialing in ${ans}...` : "Sent answer to call agent", "ok");
       }).catch((err) => showToast(err.message, "error"));
     });
     wrap.appendChild(pqForm);
@@ -2335,19 +2450,26 @@
       const call = findMobCall(cid);
       if (!call) continue;
       const isLive = isMobCallLive(call);
-      const hasPq = !!(isLive && call.pending_question_json && call.pending_question_json.question);
+      const isLang = isMobCallAwaitingLang(call);
+      const hasPq = isLang || !!(isLive && call.pending_question_json && call.pending_question_json.question);
       elCard.classList.toggle("is-live", isLive);
       elCard.classList.toggle("has-question", hasPq);
       const inner = elCard.querySelector(".wa-chat-card-inner");
       if (inner) inner.replaceChildren(buildMobCallCardBody(call));
       const pqF = elCard.querySelector(".wa-chat-pq-form");
-      if (pqF) pqF.classList.toggle("hidden", !hasPq);
+      if (pqF) {
+        pqF.classList.toggle("hidden", !hasPq);
+        const pqIn = pqF.querySelector("input");
+        if (pqIn) pqIn.placeholder = isLang ? "Other language (Spanish, Italian...)" : "Reply for Laurent...";
+        const pqB = pqF.querySelector("button[type='submit']");
+        if (pqB) pqB.textContent = isLang ? "Dial" : "Reply";
+      }
       const wF = elCard.querySelector(".wa-chat-whisper-form");
       if (wF) wF.classList.toggle("hidden", !isLive);
     }
     const host = document.getElementById("mob-live-wa-host");
     if (host) {
-      const active = (mem.waCalls || []).find(isMobCallLive);
+      const active = (mem.waCalls || []).find(isMobCallAttention);
       if (active && !mounted.has(active.call_id) && !host.querySelector("[data-wa-mob-card-id]")) {
         host.replaceChildren(buildMobCallCard(active));
       }
@@ -2745,11 +2867,47 @@
     if (hasPending) ensureAgentPoll();
     ensureWaCallPoll();
 
-    const activeWa = (mem.waCalls || []).find(isMobCallLive) || null;
+    const activeWa = (mem.waCalls || []).find(isMobCallAttention) || null;
     const shownMobCallIds = new Set();
     const liveWaHost = el("div");
     liveWaHost.id = "mob-live-wa-host";
     chatPanel.appendChild(liveWaHost);
+
+    const toggleMobReaction = async (m, emoji) => {
+      const cur = Array.isArray(m.reactions_json) ? m.reactions_json : [];
+      const exists = cur.some((r) => r && r.emoji === emoji && r.by === "user");
+      const nxt = exists
+        ? cur.filter((r) => !(r && r.emoji === emoji && r.by === "user"))
+        : [...cur.filter((r) => !(r && r.by === "user")), { emoji, by: "user", at: nowEpoch() }];
+      m.reactions_json = nxt;
+      render();
+      await sbFetch(`/rest/v1/schoolhub_agent_messages?user_id=eq.${encodeURIComponent(mem.userId)}&message_key=eq.${encodeURIComponent(m.message_key)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+        body: JSON.stringify({ reactions_json: nxt }),
+      }).catch((e) => showToast(e.message, "error"));
+    };
+
+    const buildMobReactionRow = (m) => {
+      const rxRow = el("div", "msg-react-row");
+      const list = Array.isArray(m.reactions_json) ? m.reactions_json : [];
+      for (const r of list) {
+        if (!r || !r.emoji) continue;
+        const p = el("button", "msg-react-pill" + (r.emoji === "👀" ? " is-eyes" : ""), r.emoji);
+        p.type = "button";
+        p.addEventListener("click", () => { if (r.emoji !== "👀") toggleMobReaction(m, r.emoji); });
+        rxRow.appendChild(p);
+      }
+      const pk = el("div", "msg-react-picker");
+      for (const emo of MOB_TAPBACKS) {
+        const rb = el("button", "msg-react-btn", emo);
+        rb.type = "button";
+        rb.addEventListener("click", () => toggleMobReaction(m, emo));
+        pk.appendChild(rb);
+      }
+      rxRow.appendChild(pk);
+      return rxRow;
+    };
 
     const thread = el("div", "agent-thread");
     if (!msgs.length) {
@@ -2772,11 +2930,13 @@
     } else {
       for (const m of msgs) {
         const row = el("div", "agent-msg " + (m.role === "user" ? "user" : "assistant"));
+        const col = el("div", "agent-msg-col");
         if (m.role === "user") {
           const b = el("div", "agent-user-bubble");
           b.style.whiteSpace = "pre-wrap";
           b.textContent = m.content_md || "";
-          row.appendChild(b);
+          col.appendChild(b);
+          col.appendChild(buildMobReactionRow(m));
         } else {
           const card = el("div", "agent-assistant-card stack-sm");
           const calls = Array.isArray(m.tool_calls_json) ? m.tool_calls_json : [];
@@ -2817,8 +2977,10 @@
             jr.appendChild(jb);
             card.appendChild(jr);
           }
-          row.appendChild(card);
+          col.appendChild(card);
+          col.appendChild(buildMobReactionRow(m));
         }
+        row.appendChild(col);
         thread.appendChild(row);
       }
 

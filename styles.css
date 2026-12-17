@@ -1369,3 +1369,51 @@ input[type="datetime-local"] {
 .live-voice-row select {
   flex: 1 1 auto;
 }
+.agent-msg-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+}
+.agent-msg.user .agent-msg-col {
+  align-items: flex-end;
+}
+.agent-msg.assistant .agent-msg-col {
+  align-items: flex-start;
+  width: 100%;
+}
+.msg-react-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.msg-react-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.msg-react-pill.is-eyes {
+  border-color: rgba(37, 99, 235, 0.45);
+  background: var(--accent-soft);
+}
+.msg-react-picker {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0.78;
+}
+.msg-react-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 6px;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
