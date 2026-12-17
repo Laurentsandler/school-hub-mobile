@@ -60,7 +60,28 @@
     remShowDone: false,
     notifOpen: false,
     editing: null,
+    waCalls: [],
+    waPollTimer: null,
+    waNudgeMap: {},
+    waAnswerMap: {},
   };
+
+  const MOB_WA_VOICES = [
+    ["Aoede", "Aoede (Warm Female)"],
+    ["Kore", "Kore (Clear Female)"],
+    ["Zephyr", "Zephyr (Bright Female)"],
+    ["Leda", "Leda (Soft Female)"],
+    ["Charon", "Charon (Deep Male)"],
+    ["Puck", "Puck (Upbeat Male)"],
+    ["Fenrir", "Fenrir (Energetic Male)"],
+    ["Orus", "Orus (Calm Male)"],
+  ];
+
+  const MOB_WA_LIVE_STATUSES = new Set(["queued", "dialing", "ringing", "connected", "active"]);
+
+  function isMobCallLive(c) {
+    return !!c && MOB_WA_LIVE_STATUSES.has(String(c.status || "").toLowerCase());
+  }
 
   function el(tag, className, text) {
     const n = document.createElement(tag);
@@ -106,6 +127,7 @@
       play: ["M6 4l14 8-14 8V4z"],
       sun: ["M12 7a5 5 0 1 0 0 10 5 5 0 1 0 0-10z", "M12 1v2", "M12 21v2", "M4.22 4.22l1.42 1.42", "M18.36 18.36l1.42 1.42", "M1 12h2", "M21 12h2", "M4.22 19.78l1.42-1.42", "M18.36 5.64l1.42-1.42"],
       moon: ["M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"],
+      phone: ["M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"],
     };
     for (const d of (paths[kind] || paths.today)) {
       const p = document.createElementNS(ns, "path");
@@ -482,8 +504,16 @@
     }
   }
 
+  function stopWaCallPoll() {
+    if (mem.waPollTimer) {
+      clearInterval(mem.waPollTimer);
+      mem.waPollTimer = null;
+    }
+  }
+
   function clearSession() {
     stopAgentPoll();
+    stopWaCallPoll();
     for (const url of Object.values(mem.pdfPreviewMap)) {
       try { URL.revokeObjectURL(url); } catch (_e) {}
     }
@@ -504,6 +534,7 @@
     mem.sprintSession = null;
     mem.agentSessions = [];
     mem.agentMessages = [];
+    mem.waCalls = [];
     mem.selectedSessionKey = "";
     mem.calDetail = null;
     mem.pdfPreviewMap = {};
@@ -567,15 +598,42 @@
 
   async function refreshAgentOnly() {
     if (!mem.accessToken) return;
-    const [asRows, amRows] = await Promise.all([
+    const [asRows, amRows, waRows] = await Promise.all([
       sbFetch("/rest/v1/schoolhub_agent_sessions?select=*&order=updated_at.desc"),
       sbFetch("/rest/v1/schoolhub_agent_messages?select=*&order=created_at.asc,message_key.asc"),
+      sbFetch("/rest/v1/schoolhub_wa_calls?select=*&order=started_at.desc&limit=20").catch(() => null),
     ]);
     mem.agentSessions = Array.isArray(asRows) ? asRows : [];
     mem.agentMessages = Array.isArray(amRows) ? amRows : [];
+    if (Array.isArray(waRows)) mem.waCalls = waRows;
     if (!mem.selectedSessionKey && mem.agentSessions.length) {
       mem.selectedSessionKey = mem.agentSessions[0].session_key;
     }
+  }
+
+  async function refreshWaCallsOnly() {
+    if (!mem.accessToken) return;
+    const rows = await sbFetch("/rest/v1/schoolhub_wa_calls?select=*&order=started_at.desc&limit=20").catch(() => null);
+    if (Array.isArray(rows)) {
+      mem.waCalls = rows;
+      updateMobileCallCardsInDom();
+    }
+    if (!mem.waCalls.some(isMobCallLive)) {
+      stopWaCallPoll();
+    }
+  }
+
+  function ensureWaCallPoll() {
+    const anyLive = (mem.waCalls || []).some(isMobCallLive);
+    if (!anyLive) {
+      stopWaCallPoll();
+      return;
+    }
+    if (mem.waPollTimer) return;
+    mem.waPollTimer = setInterval(() => {
+      if (!mem.accessToken) { stopWaCallPoll(); return; }
+      refreshWaCallsOnly().catch(() => {});
+    }, 2000);
   }
 
   function ensureAgentPoll() {
@@ -589,13 +647,19 @@
       if (!mem.accessToken) { stopAgentPoll(); return; }
       try {
         await refreshAgentOnly();
+        ensureWaCallPoll();
         const stillPending = mem.agentMessages.some((m) => m.status === "pending" || m.status === "processing");
         if (!stillPending) {
           stopAgentPoll();
           await loadAllData();
           return;
         }
-        render();
+        const activeEl = document.activeElement;
+        if (activeEl && activeEl.closest && activeEl.closest("[data-mob-keep-focus]")) {
+          updateMobileCallCardsInDom();
+        } else {
+          render();
+        }
       } catch (_e) {}
     }, 1800);
   }
@@ -605,7 +669,7 @@
     mem.loading = true;
     render();
     try {
-      const [metaRows, clsRows, schRows, hwRows, scRows, qzRows, asRows, amRows, sdRows, scdRows, srRows, evRows, remRows, psRows] = await Promise.all([
+      const [metaRows, clsRows, schRows, hwRows, scRows, qzRows, asRows, amRows, sdRows, scdRows, srRows, evRows, remRows, psRows, waRows] = await Promise.all([
         sbFetch("/rest/v1/schoolhub_meta?select=*&limit=1"),
         sbFetch("/rest/v1/schoolhub_classes?select=*&order=name.asc"),
         sbFetch("/rest/v1/schoolhub_schedule?select=*&order=start_dt.asc"),
@@ -620,6 +684,7 @@
         sbFetch("/rest/v1/schoolhub_events?select=*&order=date_str.asc").catch(() => []),
         sbFetch("/rest/v1/schoolhub_reminders?select=*&order=remind_at.asc").catch(() => []),
         sbFetch("/rest/v1/schoolhub_push_subscriptions?select=*").catch(() => []),
+        sbFetch("/rest/v1/schoolhub_wa_calls?select=*&order=started_at.desc&limit=20").catch(() => []),
       ]);
       mem.meta = (Array.isArray(metaRows) && metaRows[0]) || null;
       mem.classes = Array.isArray(clsRows) ? clsRows : [];
@@ -635,6 +700,8 @@
       mem.events = Array.isArray(evRows) ? evRows : [];
       mem.reminders = Array.isArray(remRows) ? remRows : [];
       mem.pushSubs = Array.isArray(psRows) ? psRows : [];
+      mem.waCalls = Array.isArray(waRows) ? waRows : [];
+      ensureWaCallPoll();
       refreshPushState().then(() => render()).catch(() => {});
 
       if (!mem.selectedHwId && mem.homework.length) mem.selectedHwId = mem.homework[0].ed_devoir_id;
@@ -1703,7 +1770,11 @@
   // Live voice agent (Gemini Live over WebSocket, ephemeral token minted by the home hub)
   // ---------------------------------------------------------------------------
   const LIVE_WS = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=";
-  const live = { state: "idle", ws: null, ctxIn: null, ctxOut: null, node: null, stream: null, playhead: 0, sources: [], muted: false, log: [], uTxt: "", mTxt: "", chips: [], wake: null, busyTools: 0, err: "", relay: "", raf: 0 };
+  const live = {
+    state: "idle", ws: null, ctxIn: null, ctxOut: null, node: null, stream: null, playhead: 0, sources: [],
+    muted: false, log: [], uTxt: "", mTxt: "", chips: [], wake: null, busyTools: 0, err: "", relay: "", raf: 0,
+    voiceName: (typeof localStorage !== "undefined" && localStorage.getItem("sh_live_voice")) || "Aoede",
+  };
   const STR = { type: "STRING" };
   const fdecl = (name, description, props, required) => {
     const d = { name, description };
@@ -1722,6 +1793,21 @@
     fdecl("mark_homework_done", "Mark a homework item as written/done.", { match: { type: "STRING", description: "Words from the subject or title." } }, ["match"]),
     fdecl("get_schedule", "Get the class timetable for a date.", { date: { type: "STRING", description: "YYYY-MM-DD, default today" } }),
     fdecl("review_status", "How many spaced-repetition cards are due."),
+    fdecl("search_web", "Search the live web via LangSearch API on the home hub for business phone numbers, opening hours, addresses, or facts.", { query: STR, count: { type: "INTEGER" } }, ["query"]),
+    fdecl("call_whatsapp", "Place an autonomous emotional WhatsApp voice call from Laurent's home hub to a phone number or WhatsApp contact/business.", {
+      target: { type: "STRING", description: "Phone number or exact WhatsApp contact/business name." },
+      goal: { type: "STRING", description: "Clear objective/instructions for the call." },
+      questions: { type: "ARRAY", items: STR },
+      extra_instructions: STR,
+      language: { type: "STRING", description: "auto, fr, or en" },
+      voice_name: { type: "STRING", description: "Aoede, Kore, Zephyr, Leda, Charon, Puck, Fenrir, or Orus" },
+    }, ["target", "goal"]),
+    fdecl("control_whatsapp_call", "Whisper an instruction ('nudge'), answer a pending mid-call question ('answer'), or end ('hangup') an active WhatsApp call.", {
+      action: { type: "STRING", description: "'nudge', 'answer', or 'hangup'" },
+      call_id: STR,
+      instruction: { type: "STRING", description: "Instruction to whisper or answer to relay." },
+    }, ["action"]),
+    fdecl("get_whatsapp_calls", "Inspect recent or active WhatsApp voice calls, live transcript, pending questions, notes, and summary.", { call_id: STR, limit: { type: "INTEGER" } }),
     fdecl("ask_school_agent", "Delegate anything else to the full School Hub agent on the home server (lesson content and transcripts, printer, scans, grades, syncing, creating homework, textbooks...). Pass the complete request in natural language.", { request: STR }, ["request"]),
   ] }];
 
@@ -1758,6 +1844,42 @@
       if (m && (m.status === "done" || m.status === "error")) return m.status === "error" ? { ok: false, error: m.error_text || "Agent error" } : { ok: true, answer: String(m.content_md || "").slice(0, 1800) };
     }
     return { ok: false, error: "The home agent took too long to answer." };
+  }
+
+  async function sendWaCallAction(actionType, callId, payloadObj) {
+    const ak = genMobileKey("waa");
+    const now = nowEpoch();
+    await sbFetch("/rest/v1/schoolhub_wa_call_actions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({
+        user_id: mem.userId,
+        action_key: ak,
+        call_id: String(callId || ""),
+        action_type: actionType,
+        payload_json: payloadObj || {},
+        status: "pending",
+        result_json: {},
+        error_text: "",
+        created_at: now,
+        updated_at: now,
+      }),
+    });
+    const t0 = Date.now();
+    while (Date.now() - t0 < 25000) {
+      await new Promise((r) => setTimeout(r, 750));
+      const rows = await sbFetch(`/rest/v1/schoolhub_wa_call_actions?action_key=eq.${enc(ak)}&select=status,call_id,result_json,error_text&limit=1`).catch(() => []);
+      const row = rows && rows[0];
+      if (row && row.status === "done") {
+        await refreshWaCallsOnly().catch(() => {});
+        ensureWaCallPoll();
+        return Object.assign({ ok: true, call_id: row.call_id }, row.result_json || {});
+      }
+      if (row && row.status === "error") {
+        throw new Error(row.error_text || "WhatsApp call action failed.");
+      }
+    }
+    throw new Error("Timed out waiting for home hub to respond.");
   }
 
   const liveToolImpl = {
@@ -1815,6 +1937,29 @@
       return { ok: true, date: d, classes: mem.schedule.filter((e) => String(e.start_dt || e.date_str || "").slice(0, 10) === d && !e.is_cancelled).map((e) => ({ subject: e.subject, start: String(e.start_dt).slice(11, 16), end: String(e.end_dt).slice(11, 16), room: e.room || "" })) };
     },
     review_status: async () => ({ ok: true, due_cards: computeSrsStatsSnapshot("").dueNow }),
+    search_web: async (a) => relayAsk(`Use search_web (LangSearch API) to search: "${String(a.query || "").slice(0, 220)}" (count ${a.count || 5}) and return the matching phone numbers, addresses, URLs, and concise facts.`),
+    call_whatsapp: async (a) => sendWaCallAction("start", "", {
+      target: a.target || "",
+      goal: a.goal || "",
+      questions: Array.isArray(a.questions) ? a.questions : [],
+      extra_instructions: a.extra_instructions || "",
+      language: a.language || "auto",
+      voice_name: a.voice_name || live.voiceName || "",
+      session_key: mem.selectedSessionKey || "",
+    }),
+    control_whatsapp_call: async (a) => {
+      const act = String(a.action || "").toLowerCase();
+      if (!["nudge", "answer", "hangup"].includes(act)) return { ok: false, error: "Action must be nudge, answer, or hangup." };
+      return sendWaCallAction(act, a.call_id || "", { instruction: a.instruction || "", answer: a.instruction || "" });
+    },
+    get_whatsapp_calls: async (a) => {
+      const q = a.call_id
+        ? `/rest/v1/schoolhub_wa_calls?call_id=eq.${enc(a.call_id)}&limit=1`
+        : `/rest/v1/schoolhub_wa_calls?select=*&order=started_at.desc&limit=${Math.max(1, Math.min(Number(a.limit || 8), 20))}`;
+      const rows = await sbFetch(q);
+      if (Array.isArray(rows) && !a.call_id) mem.waCalls = rows;
+      return { ok: true, calls: rows || [] };
+    },
     ask_school_agent: async (a) => relayAsk(a.request),
   };
 
@@ -1825,10 +1970,12 @@
     const cls = mem.schedule.filter((e) => String(e.start_dt || "").slice(0, 10) === t && !e.is_cancelled).map((e) => `${String(e.start_dt).slice(11, 16)} ${e.subject}`).join(", ") || "aucun";
     const hw = mem.homework.filter((h) => h.due_date >= t && !h.written_on_paper && !h.ed_done).slice(0, 8).map((h) => `${h.subject} pour ${h.due_date}${h.is_test ? " (contrôle)" : ""}: ${String(h.title || h.content_text || "").slice(0, 50)}`).join(" ; ") || "aucun";
     const rem = mem.reminders.filter((r) => !r.completed && r.source_ref !== "test").slice(0, 6).map((r) => `${r.title} (${fmtWhen(r.remind_at)})`).join(" ; ") || "aucun";
+    const actCall = (mem.waCalls || []).find(isMobCallLive);
+    const callLine = actCall ? ` Appel WhatsApp en cours: ${actCall.contact_name || actCall.phone_e164 || actCall.target_raw} (${actCall.status}).` : "";
     return `Tu es "School Hub", l'assistant vocal de Laurent (lycéen en Seconde, France). Réponds dans la langue de l'utilisateur (français par défaut), en 1 à 2 phrases courtes, ton oral naturel, sans markdown ni listes. ` +
-      `Utilise les outils pour créer, modifier ou supprimer des rappels et événements, lire les devoirs, l'emploi du temps et les révisions. Pour tout le reste (contenu des cours enregistrés, imprimante, scans, notes, synchronisation, création de devoirs), appelle ask_school_agent avec la demande complète. ` +
-      `Après un outil réussi, confirme très brièvement (ex: "C'est noté, demain à 7h30."). Ne pose une question que si c'est indispensable.\n` +
-      `Maintenant: ${days[now.getDay()]} ${t} ${now.toTimeString().slice(0, 5)} (heure locale). Cours aujourd'hui: ${cls}. Devoirs à venir: ${hw}. Rappels ouverts: ${rem}.`;
+      `Utilise les outils pour créer, modifier ou supprimer des rappels et événements, lire les devoirs, l'emploi du temps, les révisions, chercher des commerces/numéros sur le web (search_web via LangSearch), et passer ou piloter des appels WhatsApp (call_whatsapp, control_whatsapp_call, get_whatsapp_calls). Pour tout le reste (contenu des cours, imprimante, scans, notes, synchronisation), appelle ask_school_agent. ` +
+      `Après un outil réussi, confirme très brièvement. Ne pose une question que si c'est indispensable.\n` +
+      `Maintenant: ${days[now.getDay()]} ${t} ${now.toTimeString().slice(0, 5)} (heure locale). Cours aujourd'hui: ${cls}. Devoirs à venir: ${hw}. Rappels ouverts: ${rem}.${callLine}`;
   }
 
   async function liveToken() {
@@ -1963,7 +2110,10 @@
       let ready = false;
       ws.onopen = () => ws.send(JSON.stringify({ setup: {
         model: "models/" + (L.model || "gemini-3.8-live"),
-        generationConfig: { responseModalities: ["AUDIO"] },
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: live.voiceName || "Aoede" } } },
+        },
         inputAudioTranscription: {}, outputAudioTranscription: {},
         contextWindowCompression: { slidingWindow: {} },
         systemInstruction: { parts: [{ text: liveContext() }] },
@@ -2027,14 +2177,209 @@
     if (was !== "idle" || msg) { liveFlushLines(); render(); }
   }
 
+  function findMobCall(cid) {
+    const clean = String(cid || "").trim();
+    if (!clean) return null;
+    const hit = (mem.waCalls || []).find((c) => c.call_id === clean);
+    return hit || { call_id: clean, target_raw: "WhatsApp Call", status: "ended", transcript_json: [], notes_json: [] };
+  }
+
+  function extractMobCallIds(calls) {
+    const seen = new Set();
+    const out = [];
+    for (const tc of (calls || [])) {
+      const cid = String((tc && (tc.call_id || (tc.args && tc.args.call_id))) || "").trim();
+      if (cid && !seen.has(cid)) { seen.add(cid); out.push(cid); }
+    }
+    return out;
+  }
+
+  function buildMobCallCardBody(call) {
+    const body = el("div", "stack-xs");
+    const isLive = isMobCallLive(call);
+    const head = el("div", "row-between");
+    const left = el("div", "row-wrap");
+    left.appendChild(svgIcon("phone", 15));
+    left.appendChild(el("strong", null, call.contact_name || call.phone_e164 || call.target_raw || "WhatsApp Call"));
+    const stBadge = el("span", "badge " + (isLive ? "info" : (call.status === "failed" ? "error" : "ok")), String(call.status || "ended").toUpperCase());
+    left.appendChild(stBadge);
+    left.appendChild(el("span", "small-text muted", `${call.voice_name || "Aoede"} · ${call.model || "gemini-live-1"}`));
+    head.appendChild(left);
+    if (isLive) {
+      const hb = el("button", "btn danger small", "Hang Up");
+      hb.type = "button";
+      hb.addEventListener("click", () => withBusy("mobHangup", () => sendWaCallAction("hangup", call.call_id, {})).catch((e) => showToast(e.message, "error")));
+      head.appendChild(hb);
+    }
+    body.appendChild(head);
+
+    const pq = call.pending_question_json;
+    if (isLive && pq && pq.question) {
+      const pqBox = el("div", "wa-pq-alert");
+      const pqHdr = el("div", "row-between");
+      pqHdr.appendChild(el("strong", "small-text", "Checking with Laurent"));
+      pqHdr.appendChild(el("span", "badge warn", "Tap or Reply"));
+      pqBox.appendChild(pqHdr);
+      pqBox.appendChild(el("div", null, pq.question));
+      const opts = Array.isArray(pq.options) && pq.options.length ? pq.options : (pq.kind === "yes_no" ? ["Yes", "No"] : []);
+      if (opts.length) {
+        const bRow = el("div", "row-wrap");
+        for (const opt of opts) {
+          const ob = el("button", "btn primary small", opt);
+          ob.type = "button";
+          ob.addEventListener("click", () => withBusy("mobAnswer", async () => {
+            await sendWaCallAction("answer", call.call_id, { answer: opt, qid: pq.qid || "" });
+            showToast("Answer sent to call agent", "ok");
+          }).catch((e) => showToast(e.message, "error")));
+          bRow.appendChild(ob);
+        }
+        pqBox.appendChild(bRow);
+      }
+      body.appendChild(pqBox);
+    }
+
+    if (call.error_text) body.appendChild(el("div", "notice error small-text", call.error_text));
+    if (call.goal) body.appendChild(el("div", "small-text muted", `Goal: ${call.goal}`));
+
+    const tr = Array.isArray(call.transcript_json) ? call.transcript_json : [];
+    if (tr.length) {
+      const list = el("div", "wa-chat-transcript");
+      for (const turn of tr.slice(-16)) {
+        const sp = String(turn.speaker || "agent").toLowerCase() === "recipient" ? "recipient" : "agent";
+        const r = el("div", `wa-turn ${sp}`);
+        r.appendChild(el("div", "small-text muted", sp === "agent" ? "Gemini Agent" : "Recipient"));
+        r.appendChild(el("div", null, turn.text || ""));
+        list.appendChild(r);
+      }
+      body.appendChild(list);
+    } else if (isLive) {
+      body.appendChild(el("div", "small-text muted", "Waiting for speech transcript..."));
+    }
+
+    const notes = Array.isArray(call.notes_json) ? call.notes_json : [];
+    if (notes.length) {
+      body.appendChild(el("div", "small-text muted", "Notes: " + notes.slice(-3).map((n) => `${n.title}: ${n.content}`).join(" | ")));
+    }
+    if (!isLive && call.summary_md) {
+      body.appendChild(el("div", "small-text muted", "Summary: " + String(call.summary_md).slice(0, 240)));
+    }
+    return body;
+  }
+
+  function buildMobCallCard(call) {
+    const cid = call.call_id;
+    const isLive = isMobCallLive(call);
+    const hasPq = !!(isLive && call.pending_question_json && call.pending_question_json.question);
+    const wrap = el("div", "wa-chat-card" + (isLive ? " is-live" : "") + (hasPq ? " has-question" : ""));
+    wrap.dataset.waMobCardId = cid;
+    wrap.dataset.mobKeepFocus = "1";
+
+    const inner = el("div", "wa-chat-card-inner stack-xs");
+    inner.appendChild(buildMobCallCardBody(call));
+    wrap.appendChild(inner);
+
+    const pqForm = el("form", "wa-chat-pq-form" + (hasPq ? "" : " hidden"));
+    const pqIn = el("input");
+    pqIn.type = "text";
+    pqIn.value = mem.waAnswerMap[cid] || "";
+    pqIn.placeholder = "Reply for Laurent...";
+    pqIn.addEventListener("input", () => { mem.waAnswerMap[cid] = pqIn.value; });
+    const pqBtn = el("button", "btn primary small", "Reply");
+    pqBtn.type = "submit";
+    pqForm.append(pqIn, pqBtn);
+    pqForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!pqIn.value.trim()) return;
+      const latest = findMobCall(cid);
+      const qid = (latest && latest.pending_question_json && latest.pending_question_json.qid) || "";
+      const ans = pqIn.value.trim();
+      withBusy("mobAnswer", async () => {
+        await sendWaCallAction("answer", cid, { answer: ans, qid });
+        mem.waAnswerMap[cid] = "";
+        pqIn.value = "";
+        showToast("Sent answer to call agent", "ok");
+      }).catch((err) => showToast(err.message, "error"));
+    });
+    wrap.appendChild(pqForm);
+
+    const wForm = el("form", "wa-chat-whisper-form" + (isLive ? "" : " hidden"));
+    const wIn = el("input");
+    wIn.type = "text";
+    wIn.value = mem.waNudgeMap[cid] || "";
+    wIn.placeholder = "Whisper to call agent...";
+    wIn.addEventListener("input", () => { mem.waNudgeMap[cid] = wIn.value; });
+    const wBtn = el("button", "btn secondary small", "Whisper");
+    wBtn.type = "submit";
+    wForm.append(wIn, wBtn);
+    wForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!wIn.value.trim()) return;
+      const txt = wIn.value.trim();
+      withBusy("mobNudge", async () => {
+        await sendWaCallAction("nudge", cid, { instruction: txt });
+        mem.waNudgeMap[cid] = "";
+        wIn.value = "";
+        showToast("Whispered to call agent", "ok");
+      }).catch((err) => showToast(err.message, "error"));
+    });
+    wrap.appendChild(wForm);
+    return wrap;
+  }
+
+  function updateMobileCallCardsInDom() {
+    const cards = document.querySelectorAll("[data-wa-mob-card-id]");
+    const mounted = new Set();
+    for (const elCard of cards) {
+      const cid = elCard.dataset.waMobCardId || "";
+      mounted.add(cid);
+      const call = findMobCall(cid);
+      if (!call) continue;
+      const isLive = isMobCallLive(call);
+      const hasPq = !!(isLive && call.pending_question_json && call.pending_question_json.question);
+      elCard.classList.toggle("is-live", isLive);
+      elCard.classList.toggle("has-question", hasPq);
+      const inner = elCard.querySelector(".wa-chat-card-inner");
+      if (inner) inner.replaceChildren(buildMobCallCardBody(call));
+      const pqF = elCard.querySelector(".wa-chat-pq-form");
+      if (pqF) pqF.classList.toggle("hidden", !hasPq);
+      const wF = elCard.querySelector(".wa-chat-whisper-form");
+      if (wF) wF.classList.toggle("hidden", !isLive);
+    }
+    const host = document.getElementById("mob-live-wa-host");
+    if (host) {
+      const active = (mem.waCalls || []).find(isMobCallLive);
+      if (active && !mounted.has(active.call_id) && !host.querySelector("[data-wa-mob-card-id]")) {
+        host.replaceChildren(buildMobCallCard(active));
+      }
+    }
+  }
+
   function renderLivePanel(wrap) {
     const p = el("section", "panel live-panel stack-sm");
     const head = el("div", "row-between");
     const cp = el("div", "stack-xs");
     cp.appendChild(el("h2", "panel-title", "Talk to School Hub"));
-    cp.appendChild(el("span", "small-text muted", "Live voice. Ask anything, or say things like \"remind me to bring my calculator tomorrow at 7:30\"."));
+    cp.appendChild(el("span", "small-text muted", "Live voice with LangSearch web search, reminders, calendar, and WhatsApp calling."));
     head.appendChild(cp);
     p.appendChild(head);
+
+    const vRow = el("div", "live-voice-row");
+    vRow.appendChild(el("span", "small-text muted", "Voice"));
+    const vSel = el("select");
+    vSel.disabled = live.state === "connecting" || live.state === "live";
+    for (const [val, lbl] of MOB_WA_VOICES) {
+      const o = el("option", null, lbl);
+      o.value = val;
+      if ((live.voiceName || "Aoede") === val) o.selected = true;
+      vSel.appendChild(o);
+    }
+    vSel.addEventListener("change", () => {
+      live.voiceName = vSel.value;
+      try { localStorage.setItem("sh_live_voice", vSel.value); } catch (_e) {}
+    });
+    vRow.appendChild(vSel);
+    p.appendChild(vRow);
+
     if (live.state === "idle" || live.state === "error") {
       if (live.err) p.appendChild(el("div", "notice error small-text", live.err));
       const b = el("button", "btn primary live-talk", "");
@@ -2398,16 +2743,23 @@
     const msgs = mem.agentMessages.filter((m) => m.session_key === mem.selectedSessionKey);
     const hasPending = msgs.some((m) => m.status === "pending" || m.status === "processing");
     if (hasPending) ensureAgentPoll();
+    ensureWaCallPoll();
+
+    const activeWa = (mem.waCalls || []).find(isMobCallLive) || null;
+    const shownMobCallIds = new Set();
+    const liveWaHost = el("div");
+    liveWaHost.id = "mob-live-wa-host";
+    chatPanel.appendChild(liveWaHost);
 
     const thread = el("div", "agent-thread");
     if (!msgs.length) {
-      thread.appendChild(el("p", "muted", "Ask the AI Agent to sync EcoleDirecte/Supabase, solve homework, build study guides, generate quizzes, turn on your printer plug, or start/stop scanning."));
+      thread.appendChild(el("p", "muted", "Ask the AI Agent to sync EcoleDirecte/Supabase, search businesses via LangSearch, place WhatsApp voice calls, solve homework, or control your scanner."));
       const starters = el("div", "stack-xs");
       for (const sPrompt of [
         "Sync everything (EcoleDirecte, Gemini Notebook, Supabase)",
+        "Search LangSearch for a nearby pizza place and call them on WhatsApp",
         "Show my upcoming tests and build study guides for them",
         "Check pending homework and complete exercises",
-        "Turn printer smart plug ON and check Canon scanner",
         "Start scanning papers or stop scanning",
       ]) {
         const sb = el("button", "agent-starter-btn", sPrompt);
@@ -2451,6 +2803,11 @@
           renderMarkdown(body, m.content_md || "");
           card.appendChild(body);
 
+          for (const cid of extractMobCallIds(calls)) {
+            shownMobCallIds.add(cid);
+            card.appendChild(buildMobCallCard(findMobCall(cid)));
+          }
+
           const jump = inferMobileJumpTab(calls);
           if (jump) {
             const jr = el("div", "row-wrap");
@@ -2474,10 +2831,15 @@
         thread.appendChild(pRow);
       }
     }
+    if (activeWa && !shownMobCallIds.has(activeWa.call_id)) {
+      liveWaHost.appendChild(buildMobCallCard(activeWa));
+    }
     chatPanel.appendChild(thread);
 
     const comp = el("form", "stack-sm");
+    comp.dataset.mobKeepFocus = "1";
     const ta = el("textarea");
+    ta.id = "mob-agent-ta";
     ta.rows = 2;
     ta.value = mem.agentDraft || "";
     ta.placeholder = "Tell School Hub Agent what to do...";
