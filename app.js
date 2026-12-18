@@ -1822,7 +1822,7 @@
       questions: { type: "ARRAY", items: STR },
       extra_instructions: STR,
       language: { type: "STRING", description: "auto, fr, or en" },
-      voice_name: { type: "STRING", description: "Aoede, Kore, Zephyr, Leda, Charon, Puck, Fenrir, or Orus" },
+      voice_name: { type: "STRING", description: "Optional voice: 'Auto' (recommended Deepgram Flux voice), 'flux-sienna-en', 'flux-jess-en', 'flux-florence-en', 'flux-jordan-en', 'flux-camille-fr', 'flux-chloe-fr', 'flux-arnaud-fr', 'aura-2-thalia-en', 'aura-2-agathe-fr', or Gemini voices 'Aoede'/'Charon'" },
     }, ["target", "goal"]),
     fdecl("control_whatsapp_call", "Whisper an instruction ('nudge'), answer a pending mid-call question ('answer'), or end ('hangup') an active WhatsApp call.", {
       action: { type: "STRING", description: "'nudge', 'answer', or 'hangup'" },
